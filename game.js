@@ -1,2786 +1,987 @@
-(() => {
-  var __defProp = Object.defineProperty;
-  var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
-  var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
+/* Get Gerry Home — original PewPlay game, written from scratch.
+   Gerry walks pitch-dark generated mazes with a star lantern: square sentries
+   shoot on sight, spiky mines creep after him and explode, and every hit
+   shrinks his light. Reach the checkered door to relight it and go deeper.
+   Graphics and sounds are generated in code; no external assets or network. */
+(function () {
+  'use strict';
 
-  // globals.ts
-  var floor = Math.floor;
-  var state = {
-    lastFrame: 0,
-    delta: 0
-  };
-  var clock = {
-    offset: 0,
-    pausedAt: 0
-  };
-  function now() {
-    return (clock.pausedAt || Date.now()) - clock.offset;
-  }
-  function pauseClock() {
-    if (!clock.pausedAt) {
-      clock.pausedAt = Date.now();
-    }
-  }
-  function resumeClock() {
-    if (clock.pausedAt) {
-      clock.offset += Date.now() - clock.pausedAt;
-      clock.pausedAt = 0;
-    }
-  }
-
-  // random.ts
-  var seed = Math.floor(Math.random() * 1e4);
-  function random(min, max) {
-    const x = Math.sin(seed++) * 1e4;
-    return floor((x - floor(x)) * (max - min) + min);
-  }
-  function randomPop(list) {
-    return list.splice(random(0, list.length), 1)[0];
-  }
-
-  // config.ts
-  var config_default = {
-    INITIAL_PLAYER_SPEED: 1.2,
-    TRANSITION: 350,
-    RENDER_AOE: 4,
-    MAX_TOUCH_DISTANCE: 150,
-    TIME_DILATION: 1,
-    CAMERA_SCALE: 12,
-    MINIMAP_DURATION: 15e3,
-    SHIELD_DURATION: 1e4
+  var W = 960, H = 600, TILE = 48;
+  var MODES = {
+    gentle:  { label: 'Gentle',      lightMul: 1.22, hit: 14, sentryCd: 2.0, bullet: 300, mineSpeed: 82,  mult: 1,   retrySame: true },
+    classic: { label: 'Classic',     lightMul: 1.0,  hit: 20, sentryCd: 1.6, bullet: 335, mineSpeed: 98,  mult: 1,   retrySame: false },
+    swift:   { label: 'Swift ×1.5',  lightMul: 0.86, hit: 22, sentryCd: 1.3, bullet: 375, mineSpeed: 118, mult: 1.5, retrySame: false }
   };
 
-  // lib.ts
-  function setMatrix(x, y, scale = 1, angle = 0) {
-    const c = Math.cos(angle);
-    const s = Math.sin(angle);
-    return new Float32Array([
-      c * scale,
-      s * scale,
-      0,
-      0,
-      -s * scale,
-      c * scale,
-      0,
-      0,
-      0,
-      0,
-      1,
-      0,
-      x,
-      y,
-      0,
-      1
-    ]);
+  var $ = function (id) { return document.getElementById(id); };
+  var canvas = $('game'), ctx = canvas.getContext('2d');
+  canvas.width = W; canvas.height = H;
+  var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function theme() { return document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark'; }
+
+  /* ---------- saves (prefixed) ---------- */
+  var store = {
+    get: function (k, d) { try { var v = localStorage.getItem('get-gerry-home:' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set: function (k, v) { try { localStorage.setItem('get-gerry-home:' + k, JSON.stringify(v)); } catch (e) { /* private mode */ } }
+  };
+  var mode = MODES[store.get('mode', 'classic')] ? store.get('mode', 'classic') : 'classic';
+  var muted = !!store.get('muted', false);
+  var best = store.get('best', {});       // mode -> {level, score}
+  var runs = store.get('runs', {});       // mode -> {level, score, seed, time}
+
+  /* ---------- audio (WebAudio, from code) ---------- */
+  var AC = null;
+  function audio() {
+    if (!AC) { try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { AC = null; } }
+    if (AC && AC.state === 'suspended') AC.resume();
+    return AC;
   }
-  function normalize(vector) {
-    const [x, y] = vector;
-    const length = Math.sqrt(x * x + y * y);
-    return [x / length, y / length];
+  function tone(freq, dur, type, vol, slideTo, delay) {
+    if (muted) return;
+    var ac = audio(); if (!ac) return;
+    var t = ac.currentTime + (delay || 0);
+    var o = ac.createOscillator(), g = ac.createGain();
+    o.type = type || 'sine'; o.frequency.setValueAtTime(freq, t);
+    if (slideTo) o.frequency.exponentialRampToValueAtTime(Math.max(30, slideTo), t + dur);
+    g.gain.setValueAtTime(vol || 0.1, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(ac.destination);
+    o.start(t); o.stop(t + dur + 0.02);
   }
-
-  // math.ts
-  var Vec2 = class _Vec2 {
-    constructor(x = 0, y = 0) {
-      __publicField(this, "x", x);
-      __publicField(this, "y", y);
-    }
-    clone() {
-      return new _Vec2(this.x, this.y);
-    }
-    subtract(rhs) {
-      if (rhs instanceof _Vec2) {
-        return new _Vec2(this.x - rhs.x, this.y - rhs.y);
-      } else {
-        return new _Vec2(this.x - rhs, this.y - rhs);
-      }
-    }
-    add(rhs) {
-      if (rhs instanceof _Vec2) {
-        return new _Vec2(this.x + rhs.x, this.y + rhs.y);
-      } else {
-        return new _Vec2(this.x + rhs, this.y + rhs);
-      }
-    }
-    multiply(rhs) {
-      if (rhs instanceof _Vec2) {
-        return new _Vec2(this.x * rhs.x, this.y * rhs.y);
-      } else {
-        return new _Vec2(this.x * rhs, this.y * rhs);
-      }
-    }
-    dist2(rhs) {
-      const diff = rhs ? this.subtract(rhs) : this;
-      return diff.x * diff.x + diff.y * diff.y;
-    }
-    dist(rhs) {
-      return Math.sqrt(this.dist2(rhs));
-    }
-    normalize() {
-      const length = this.dist();
-      return new _Vec2(this.x / length, this.y / length);
-    }
-  };
-
-  // node.ts
-  var Node = class {
-    constructor(x, y) {
-      __publicField(this, "untouched", []);
-      __publicField(this, "children", []);
-      __publicField(this, "touched", false);
-      __publicField(this, "position");
-      // position: number[];
-      __publicField(this, "distance", 0);
-      __publicField(this, "time", 0);
-      this.position = new Vec2(x, y);
-    }
-    passable(vec, radius = 0) {
-      vec = vec.clone();
-      if (vec.x % 1 < 0.5) {
-        vec.x -= radius;
-      } else {
-        vec.x += radius;
-      }
-      if (vec.y % 1 < 0.5) {
-        vec.y -= radius;
-      } else {
-        vec.y += radius;
-      }
-      vec.x = Math.floor(vec.x);
-      vec.y = Math.floor(vec.y);
-      if (this.position.x === vec.x && this.position.y === vec.y) {
-        return true;
-      }
-      for (const child of this.children) {
-        if (child.position.x === Math.floor(vec.x) && child.position.y === Math.floor(vec.y)) {
-          return true;
-        }
-      }
-      return false;
-    }
-    draw(game2) {
-      const { x, y } = this.position;
-      const renderer2 = game2.renderer;
-      const gl2 = renderer2.gl;
-      renderer2.modelMat = setMatrix(x, y);
-      renderer2.setMatrices();
-      const isPlayerSpace = Math.floor(game2.player.position.x) === x && Math.floor(game2.player.position.y) === y;
-      gl2.uniform1i(game2.mazeShaders.playerSpace, isPlayerSpace ? 1 : 0);
-      gl2.uniform1i(
-        game2.mazeShaders.squareState,
-        this === game2.start ? 0 : this === game2.end ? 1 : this.touched ? 2 : 3
-      );
-      let t = !this.time ? 0 : (now() - this.time) / config_default.TRANSITION;
-      if (t > 1) {
-        t = 1;
-      }
-      gl2.uniform1f(game2.mazeShaders.t, t);
-      const pulse = now() / 1e3 % 1;
-      gl2.uniform1f(game2.mazeShaders.pulse, pulse);
-      gl2.drawArrays(gl2.TRIANGLE_STRIP, 0, 4);
-    }
-  };
-
-  // grid.ts
-  var Grid = class {
-    constructor(width, height) {
-      __publicField(this, "width", width);
-      __publicField(this, "height", height);
-      __publicField(this, "nodes", {});
-    }
-    get(vec) {
-      vec = vec.clone();
-      vec.x = Math.floor(vec.x);
-      vec.y = Math.floor(vec.y);
-      const coord = [vec.x, vec.y].toString();
-      if (vec.x >= this.width || vec.y >= this.height || vec.x < 0 || vec.y < 0) {
-        return null;
-      }
-      let node = this.nodes[coord];
-      if (!node) {
-        node = this.nodes[coord] = new Node(vec.x, vec.y);
-      }
-      return node;
-    }
-    draw(game2, isMinimap) {
-      game2.mazeShaders.use();
-      const renderer2 = game2.renderer;
-      const gl2 = renderer2.gl;
-      gl2.bindBuffer(gl2.ARRAY_BUFFER, renderer2.squareBuffer);
-      gl2.vertexAttribPointer(
-        game2.mazeShaders.vertPos,
-        2,
-        gl2.FLOAT,
-        false,
-        0,
-        0
-      );
-      gl2.uniform1i(game2.mazeShaders.isMinimap, isMinimap ? 1 : 0);
-      for (const key in this.nodes) {
-        const node = this.nodes[key];
-        node.draw(game2);
-      }
-    }
-  };
-  var ADJACENT = [new Vec2(-1, 0), new Vec2(1, 0), new Vec2(0, -1), new Vec2(0, 1)];
-  function grid_default(width, height) {
-    const grid = new Grid(width, height);
-    for (let x = 0; x < width; x++) {
-      for (let y = 0; y < height; y++) {
-        const nodePosition = new Vec2(x, y);
-        const node = grid.get(nodePosition);
-        for (const offset of ADJACENT) {
-          const sibling = grid.get(nodePosition.add(offset));
-          if (sibling) {
-            node.untouched.push(sibling);
-          }
-        }
-      }
-    }
-    const start = grid.get(new Vec2(random(0, width), random(0, height)));
-    const open = [start];
-    let end = start;
-    while (open.length) {
-      const node = open[0];
-      node.touched = true;
-      if (!node.untouched.length) {
-        open.shift();
-        continue;
-      }
-      const sibling = randomPop(node.untouched);
-      if (sibling.touched) {
-        continue;
-      }
-      sibling.untouched.splice(sibling.untouched.indexOf(node), 1);
-      sibling.children.push(node);
-      sibling.distance = node.distance + 1;
-      if (sibling.distance > end.distance) {
-        end = sibling;
-      }
-      node.children.push(sibling);
-      sibling.touched = true;
-      open.splice(0, 0, sibling);
-    }
-    return [grid, start, end];
+  function sfx(name) {
+    if (name === 'shoot') tone(920, 0.12, 'square', 0.045, 320);
+    else if (name === 'aim') tone(1320, 0.07, 'triangle', 0.05);
+    else if (name === 'hit') { tone(220, 0.25, 'sawtooth', 0.1, 90); tone(110, 0.3, 'sine', 0.12, 55); }
+    else if (name === 'shieldHit') tone(740, 0.18, 'triangle', 0.1, 1180);
+    else if (name === 'boom') { tone(140, 0.5, 'sawtooth', 0.14, 38); tone(70, 0.6, 'sine', 0.16, 32); }
+    else if (name === 'beep') tone(1560, 0.06, 'square', 0.05);
+    else if (name === 'pickup') { tone(784, 0.14, 'triangle', 0.1); tone(1175, 0.2, 'triangle', 0.1, null, 0.08); }
+    else if (name === 'star') { tone(1319, 0.12, 'sine', 0.1); tone(1760, 0.18, 'sine', 0.09, null, 0.07); }
+    else if (name === 'dash') tone(480, 0.16, 'sine', 0.07, 980);
+    else if (name === 'clear') { [523, 659, 784, 1047].forEach(function (f, i) { tone(f, 0.24, 'triangle', 0.11, null, i * 0.1); }); }
+    else if (name === 'lost') { [392, 330, 262, 196].forEach(function (f, i) { tone(f, 0.34, 'sine', 0.1, null, i * 0.16); }); }
+    else if (name === 'click') tone(620, 0.06, 'triangle', 0.06);
   }
 
-  // shader.ts
-  function buildShader(gl2, isFragShader, shaderContents) {
-    const shader = gl2.createShader(
-      isFragShader ? gl2.FRAGMENT_SHADER : gl2.VERTEX_SHADER
-    );
-    gl2.shaderSource(shader, shaderContents);
-    gl2.compileShader(shader);
-    if (!gl2.getShaderParameter(shader, gl2.COMPILE_STATUS)) {
-      throw gl2.getShaderInfoLog(shader);
-    }
-    return shader;
+  /* ---------- helpers ---------- */
+  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+  function dist(x1, y1, x2, y2) { var dx = x2 - x1, dy = y2 - y1; return Math.sqrt(dx * dx + dy * dy); }
+  function mulberry(seed) {
+    var a = seed >>> 0;
+    return function () {
+      a |= 0; a = a + 0x6D2B79F5 | 0;
+      var t = Math.imul(a ^ a >>> 15, 1 | a);
+      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+  function fmtTime(s) {
+    s = Math.floor(s);
+    return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2);
   }
 
-  // shaders/shaders.ts
-  var vertexHeader = `precision mediump float;
+  /* ---------- state ---------- */
+  var state = 'menu';   // menu | playing | paused | clear | panel
+  var level = 1, score = 0, runSeed = 1, runTime = 0, levelTime = 0;
+  var cols = 0, rows = 0, grid = [], visited = [];
+  var startCell = { x: 1, y: 1 }, exitCell = { x: 1, y: 1 };
+  var player = { x: 0, y: 0, vx: 0, vy: 0, face: 0, moving: false };
+  var light = 100, shield = 0, mapTime = 0, invuln = 0, dashT = 0, dashCd = 0, dashDir = { x: 1, y: 0 };
+  var sentries = [], mines = [], bullets = [], pickups = [], particles = [], floaters = [];
+  var cam = { x: 0, y: 0 }, shake = 0, clearT = 0, lowWarned = false, elapsed = 0;
+  var keys = {}, pointer = null, bannerTimer = 0;
+  var panelAction = null;
 
-attribute vec2 vertPos;
-
-uniform mat4 modelMat;
-uniform mat4 viewMat;
-uniform mat4 projMat;
-
-varying vec2 squarePos;
-`;
-  var common = `precision mediump float;
-
-uniform int squareState;
-uniform int isMinimap;
-uniform int playerSpace;
-uniform float t;
-uniform float pulse;
-uniform float fade;
-uniform float shield;
-uniform float hp;
-
-varying vec2 squarePos;
-
-float circularIn(float t) {
-    return 1.0 - t * t;
-}
-
-float softEdge(float t, float buffer) {
-    float r = t < 1.0 - 2.0 * buffer ? 1.0 : t > 1.0 ? 0.0 : 1.0 - (t - (1.0 - 2.0 * buffer)) / 0.1;
-    return r * r;
-}
-
-// rgb(219, 68, 55)
-const vec3 ENEMY_COLOR = vec3(219. / 255., 68. / 255., 55. / 255.);
-
-// Flickering of the flashlight over time.
-float waver(float t) {
-    return (1.0 + 0.2 * sin(0.005 * t) + 0.05 * sin(0.8 * t) + 1.2 * sin(0.024 * t) + 0.8 * sin(0.1 * t)) / 10.0;
-}
-
-const float FLASHLIGHT_SCALE = 8.0;
-`;
-  var dropShadowFrag = `${common}
-void main() {
-    gl_FragColor = vec4(0, 0, 0, 1.0 - fade);
-}
-`;
-  var vertex = `${vertexHeader}
-void main() {
-    gl_Position = projMat * viewMat * modelMat * vec4(vertPos, 0, 1);
-    squarePos = vertPos;
-}
-`;
-  var playerShieldFrag = `${common}
-void main() {
-    vec2 offset = squarePos - 0.5;
-
-    float dist = distance(offset, vec2(0, 0));
-
-    float alpha = softEdge(distance(vec2(0, 0), offset) * 2.0, 0.05);
-
-    float mixVal = circularIn((dist - 0.8) / 0.5);
-    mixVal = mixVal < 0.0 ? 0.0 : mixVal;
-
-    vec4 color = mix(vec4(0, 0, 0, 0), vec4(0, 1, 1, 1), mixVal);
-
-    color.a = color.a < alpha ? color.a : alpha;
-
-    gl_FragColor = color;
-}
-`;
-  var playerFrag = `${common}
-void main() {
-    vec2 offset = squarePos - 0.5;
-
-    float alpha = softEdge(distance(vec2(0, 0), offset) * 2.0, 0.05);
-    vec4 color = mix(vec4(1, 0, 0, 1), vec4(0, 1, 0, 1), hp);
-
-    color.a = alpha;
-
-    gl_FragColor = color;
-}
-`;
-  var enemyFrag = `${common}
-void main() {
-    vec2 offset = squarePos - 0.5;
-
-    float alpha = softEdge(distance(vec2(0, 0), offset) * 2.0, 0.05);
-
-    gl_FragColor = vec4(ENEMY_COLOR, alpha);
-}
-`;
-  var proximityFrag = `${common}
-void main() {
-    vec2 offset = squarePos - 0.5;
-
-    float dist = distance(vec2(0, 0), offset) * 2.0;
-
-    float alpha = softEdge(dist, 0.02);
-
-    if (dist < 0.25) {
-        gl_FragColor = vec4(ENEMY_COLOR, alpha);
-    } else {
-        gl_FragColor = vec4(0.3, 0.3, 0.6, alpha);
+  function M() { return MODES[mode]; }
+  function cellCenter(c) { return { x: (c.x + 0.5) * TILE, y: (c.y + 0.5) * TILE }; }
+  function isWall(cx, cy) {
+    if (cx < 0 || cy < 0 || cx >= cols || cy >= rows) return true;
+    return grid[cy][cx] === 1;
+  }
+  function collides(x, y, r) {
+    var x0 = Math.floor((x - r) / TILE), x1 = Math.floor((x + r) / TILE);
+    var y0 = Math.floor((y - r) / TILE), y1 = Math.floor((y + r) / TILE);
+    for (var cy = y0; cy <= y1; cy++) for (var cx = x0; cx <= x1; cx++) {
+      if (!isWall(cx, cy)) continue;
+      var nx = clamp(x, cx * TILE, (cx + 1) * TILE);
+      var ny = clamp(y, cy * TILE, (cy + 1) * TILE);
+      if (dist(x, y, nx, ny) < r) return true;
     }
-}
-`;
-  var explosionFrag = `${common}
-void main() {
-    vec2 offset = squarePos - 0.5;
-
-    float alpha = softEdge(distance(vec2(0, 0), offset) * 2.0, 0.02);
-
-    gl_FragColor = vec4(0.8, 0, 0, alpha);
-}
-`;
-  var shadowFrag = `${common}
-void main() {
-    const float alpha = 1.0;
-    gl_FragColor = mix(vec4(0, 0, 0, alpha), vec4(1, 1, 1, alpha), hp > 1.0 ? (hp - 1.0) * 2.0 : 0.0);
-}
-`;
-  var bulletFrag = `${common}
-void main() {
-    vec2 offset = squarePos - 0.5;
-
-    float dist = distance(vec2(0, 0), offset) * 2.0;
-
-    float alpha = softEdge(dist, 0.05) * 2.0;
-
-    float blue = (atan(offset.y / offset.x) + 1.0) / (2.0);
-
-    gl_FragColor = mix(vec4(1, 0, 0, alpha), vec4(0.6, 0.0, 0.0, alpha), blue);
-}
-`;
-  var indicatorFrag = `${common}
-void main() {
-    vec2 offset = squarePos - 0.5;
-
-    float alpha = softEdge(distance(vec2(0, 0), offset) * 2.0, 0.05);
-
-    gl_FragColor = vec4(0, 0.75, 0.75, alpha * 0.85 * t);
-}
-`;
-  var flashlightFrag = `${common}
-void main() {
-    // The quad is FLASHLIGHT_SCALE times larger than the light itself so the
-    // darkness also covers the extra area visible on wide or tall screens.
-    vec2 offset = (squarePos - 0.5) * FLASHLIGHT_SCALE;
-
-    float alpha = 1.0 - circularIn(distance(vec2(0, 0), offset / (0.55 * hp)));
-
-    alpha += waver(t);
-
-    float mixVal = hp > 1.0 ? (hp - 1.0) * 2.0 : 0.0;
-
-    gl_FragColor = mix(vec4(0, 0, 0, alpha), vec4(1, 1, 1, 1), mixVal);
-}
-`;
-  var shieldFrag = `${common}
-void main() {
-    vec2 center = squarePos - 0.5;
-
-    float intensity = distance(vec2(0, 0), center) * 2.1;
-
-    vec2 offset = (squarePos - vec2(0.5, 0.8));
-    offset.x *= 23.0;
-    offset.y *= -36.0;
-
-
-    bool on = false;
-
-    if (offset.x > -7.0 && offset.x < 7.0 && offset.y > offset.x * offset.x / 2.5) {
-        if (offset.x < -3.5) {
-            on = offset.y < pow(offset.x + 3.5, 2.0) / 6.0 + 17.5;
-        } else if (offset.x < 0.0) {
-            on = offset.y < pow(offset.x + 3.5, 2.0) / 1.7 + 17.5;
-        } else if (offset.x < 3.5) {
-            on = offset.y < pow(offset.x - 3.5, 2.0) / 1.7 + 17.5;
-        } else {
-            on = offset.y < pow(offset.x - 3.5, 2.0) / 6.0 + 17.5;
-        }
+    return false;
+  }
+  function los(x1, y1, x2, y2) {
+    var d = dist(x1, y1, x2, y2), steps = Math.max(1, Math.ceil(d / 8));
+    for (var i = 1; i < steps; i++) {
+      var t = i / steps;
+      if (isWall(Math.floor((x1 + (x2 - x1) * t) / TILE), Math.floor((y1 + (y2 - y1) * t) / TILE))) return false;
     }
-
-    gl_FragColor = on ? mix(vec4(0, 1, 1, 1.0 - fade), vec4(0, 0.0, 0.0, 1.0 - fade), 1.0 - circularIn(intensity + fade)) : vec4(0, 0, 0, 0);
-}
-`;
-  var hallFrag = `${common}
-void main() {
-    vec4 wall = vec4(0, 0, 0, fade);
-    vec4 hall = vec4(1, 1, 1, fade);
-
-
-    if (squareState == 0) {
-
-        if (isMinimap == 1) {
-            hall = vec4(1, 0, 0, 1);
-        } else if (mod((squarePos.x - squarePos.y) * 10.0, 2.0) > 1.0) {
-            hall = vec4(1, 1, 0, 1);
-        } else {
-            hall = vec4(0.2, 0.2, 0.2, 1);
-        }
-    } else if (squareState == 1) {
-        if (isMinimap == 1) {
-            hall = vec4(0, 1, 0, 1);
-        } else if ((mod(squarePos.x * 10.0, 2.0) > 1.0 && mod(squarePos.y * 10.0, 2.0) > 1.0) || (mod(squarePos.x * 10.0, 2.0) < 1.0 && mod(squarePos.y * 10.0, 2.0) < 1.0)) {
-            hall = vec4(1, 1, 1, 1);
-        } else {
-            hall = vec4(0, 0, 0, 1);
-        }
-    } else if (squareState == 2) {
-        hall = vec4(0.5, 0.5, 0.5, 1);
-    }
-
-    vec4 color = mix(vec4(0.5, 0.5, 0.5, 1), hall, 1.0 - circularIn(squareState < 2 ? 1.0 : t));
-
-    if (isMinimap == 1 && playerSpace == 1) {
-        float mixValue = pulse < 0.5 ? pulse / 0.5 : 1.0 - ((pulse - 0.5) / 0.5);
-        color = mix(color, vec4(0.5, 0.5, 0.5, 1), mixValue);
-    }
-    color.a = 1.0 - fade;
-    gl_FragColor = color;
-}
-`;
-  var FLASHLIGHT_SCALE = 8;
-  var UniformRenaming = {
-    fade: "fade",
-    modelMat: "modelMat",
-    viewMat: "viewMat",
-    projMat: "projMat",
-    hp: "hp",
-    t: "t",
-    squareState: "squareState",
-    isMinimap: "isMinimap",
-    playerSpace: "playerSpace",
-    pulse: "pulse"
-  };
-  var AttributeRenaming = { vertPos: "vertPos" };
-
-  // renderer.ts
-  var gl;
-  var Program = class {
-    constructor(renderer2, ...shaders) {
-      __publicField(this, "renderer", renderer2);
-      __publicField(this, "shaderProgram");
-      const prog = this.shaderProgram = gl.createProgram();
-      for (let i = 0; i < 2; i += 1) {
-        gl.attachShader(prog, buildShader(gl, i, shaders[i]));
-      }
-      gl.linkProgram(prog);
-      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-        console.error("Could not link shaders....");
-      }
-      this.use();
-      for (const key in UniformRenaming) {
-        this[key] = gl.getUniformLocation(
-          prog,
-          UniformRenaming[key]
-        );
-      }
-      for (const key in AttributeRenaming) {
-        this[key] = gl.getAttribLocation(
-          prog,
-          AttributeRenaming[key]
-        );
-        gl.enableVertexAttribArray(this[key]);
+    return true;
+  }
+  function bfs(from) {
+    var d = [], parent = [], q = [from], i;
+    for (var y = 0; y < rows; y++) { d.push(new Array(cols).fill(-1)); parent.push(new Array(cols).fill(null)); }
+    d[from.y][from.x] = 0;
+    while (q.length) {
+      var c = q.shift();
+      var dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+      for (i = 0; i < 4; i++) {
+        var nx = c.x + dirs[i][0], ny = c.y + dirs[i][1];
+        if (nx < 0 || ny < 0 || nx >= cols || ny >= rows || grid[ny][nx] === 1 || d[ny][nx] !== -1) continue;
+        d[ny][nx] = d[c.y][c.x] + 1;
+        parent[ny][nx] = c;
+        q.push({ x: nx, y: ny });
       }
     }
-    use() {
-      this.renderer.use(this);
-    }
-  };
-  var Renderer = class {
-    constructor() {
-      __publicField(this, "currentProgram");
-      __publicField(this, "gl");
-      __publicField(this, "modelMat");
-      __publicField(this, "projMat");
-      __publicField(this, "camera", setMatrix(-8, -8, 0.85, 0));
-      __publicField(this, "squareBuffer");
-      /** Half extents of the visible area in projection units (the short side is always 10). */
-      __publicField(this, "viewHalfWidth", 10);
-      __publicField(this, "viewHalfHeight", 10);
-      __publicField(this, "canvas");
-      const canvas = this.canvas = document.querySelector(
-        "canvas"
-      );
-      gl = this.gl = canvas.getContext("webgl", {
-        antialias: true,
-        alpha: false
+    return { d: d, parent: parent };
+  }
+  function pathTo(parent, to) {
+    var path = [], c = to;
+    while (c) { path.push(c); c = parent[c.y][c.x]; }
+    return path.reverse();
+  }
+
+  /* ---------- maze generation (seeded, always solvable) ---------- */
+  function genMaze(lv, seed) {
+    cols = 13 + 2 * Math.min(lv - 1, 6);
+    rows = 9 + 2 * Math.min(lv - 1, 4);
+    var rng = mulberry(seed * 100003 + lv * 9176 + 77);
+    grid = [];
+    for (var y = 0; y < rows; y++) grid.push(new Array(cols).fill(1));
+    var stack = [{ x: 1, y: 1 }];
+    grid[1][1] = 0;
+    while (stack.length) {
+      var c = stack[stack.length - 1], opts = [];
+      [[2, 0], [-2, 0], [0, 2], [0, -2]].forEach(function (dd) {
+        var nx = c.x + dd[0], ny = c.y + dd[1];
+        if (nx > 0 && ny > 0 && nx < cols - 1 && ny < rows - 1 && grid[ny][nx] === 1) opts.push({ x: nx, y: ny, wx: c.x + dd[0] / 2, wy: c.y + dd[1] / 2 });
       });
-      if (!gl) {
-        throw new Error(`WebGL couldn't be initialized`);
-      }
-      this.resize();
-      gl.clearColor(0, 0, 0, 1);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-      gl.enable(gl.BLEND);
-      this.squareBuffer = gl.createBuffer();
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.squareBuffer);
-      gl.bufferData(
-        gl.ARRAY_BUFFER,
-        // prettier-ignore
-        new Float32Array([
-          0,
-          0,
-          0,
-          1,
-          1,
-          0,
-          1,
-          1
-        ]),
-        gl.STATIC_DRAW
-      );
+      if (!opts.length) { stack.pop(); continue; }
+      var n = opts[Math.floor(rng() * opts.length)];
+      grid[n.wy][n.wx] = 0; grid[n.y][n.x] = 0;
+      stack.push({ x: n.x, y: n.y });
     }
-    /**
-     * Fit the drawing buffer to the canvas' CSS size (times devicePixelRatio)
-     * and build a projection that keeps square proportions: the shorter side
-     * of the screen always spans 20 units and the longer side shows more of
-     * the maze instead of stretching it.
-     */
-    resize() {
-      const canvas = this.canvas;
-      const cssWidth = Math.max(1, canvas.clientWidth || innerWidth);
-      const cssHeight = Math.max(1, canvas.clientHeight || innerHeight);
-      const dpr = Math.max(
-        1,
-        Math.min(
-          window.devicePixelRatio || 1,
-          2,
-          Math.sqrt(3e6 / (cssWidth * cssHeight))
-        )
-      );
-      const width = Math.round(cssWidth * dpr);
-      const height = Math.round(cssHeight * dpr);
-      if (canvas.width !== width || canvas.height !== height) {
-        canvas.width = width;
-        canvas.height = height;
-      }
-      const shortSide = Math.min(cssWidth, cssHeight);
-      this.viewHalfWidth = 10 * cssWidth / shortSide;
-      this.viewHalfHeight = 10 * cssHeight / shortSide;
-      const left = -this.viewHalfWidth;
-      const right = this.viewHalfWidth;
-      const bottom = this.viewHalfHeight;
-      const top = -this.viewHalfHeight;
-      const lr = 1 / (left - right);
-      const bt = 1 / (bottom - top);
-      const nf = 1 / (-80 - 80);
-      this.projMat = new Float32Array([
-        -2 * lr,
-        0,
-        0,
-        0,
-        0,
-        -2 * bt,
-        0,
-        0,
-        0,
-        0,
-        2 * nf,
-        0,
-        (left + right) * lr,
-        (top + bottom) * bt,
-        0,
-        1
-      ]);
-      gl.viewport(0, 0, width, height);
+    // braid: knock out some walls so there are loops to dodge through
+    var braid = Math.floor(cols * rows * 0.055);
+    for (var i = 0; i < braid; i++) {
+      var bx = 1 + Math.floor(rng() * (cols - 2)), by = 1 + Math.floor(rng() * (rows - 2));
+      if (grid[by][bx] === 1 && ((grid[by][bx - 1] === 0 && grid[by][bx + 1] === 0) || (grid[by - 1][bx] === 0 && grid[by + 1][bx] === 0))) grid[by][bx] = 0;
     }
-    use(program) {
-      if (this.currentProgram !== program) {
-        this.currentProgram = program;
-        gl.useProgram(program.shaderProgram);
-      }
+    startCell = { x: 1, y: 1 };
+    var res = bfs(startCell), bestD = -1;
+    exitCell = { x: cols - 2, y: rows - 2 };
+    for (y = 0; y < rows; y++) for (var x = 0; x < cols; x++) {
+      if (res.d[y][x] > bestD) { bestD = res.d[y][x]; exitCell = { x: x, y: y }; }
     }
-    setMatrices() {
-      gl.uniformMatrix4fv(this.currentProgram.viewMat, false, this.camera);
-      gl.uniformMatrix4fv(this.currentProgram.modelMat, false, this.modelMat);
-      gl.uniformMatrix4fv(this.currentProgram.projMat, false, this.projMat);
-    }
-  };
+    visited = [];
+    for (y = 0; y < rows; y++) visited.push(new Array(cols).fill(false));
 
-  // progression.ts
-  function lerp(start, end, t) {
-    return start + t * (end - start);
-  }
-  function logarithmicProgression(t) {
-    return Math.floor(Math.log2(t + 1) * 4 + 2);
-  }
-
-  // entity.ts
-  var Bullet = class {
-    constructor(x, y) {
-      __publicField(this, "position");
-      __publicField(this, "vector");
-      __publicField(this, "bulletScale", 0.05);
-      __publicField(this, "bulletSpeed", 0.9);
-      this.position = new Vec2(x, y);
+    // placement: far from start, spaced apart
+    var cells = [];
+    for (y = 0; y < rows; y++) for (x = 0; x < cols; x++) {
+      if (grid[y][x] === 0 && res.d[y][x] >= 6 && !(x === exitCell.x && y === exitCell.y)) cells.push({ x: x, y: y, d: res.d[y][x] });
     }
-    draw(game2) {
-      const renderer2 = game2.renderer;
-      const gl2 = renderer2.gl;
-      game2.bulletShaders.use();
-      renderer2.modelMat = setMatrix(
-        this.position.x - this.bulletScale / 2,
-        this.position.y - this.bulletScale / 2,
-        this.bulletScale
-      );
-      renderer2.setMatrices();
-      gl2.drawArrays(gl2.TRIANGLE_STRIP, 0, 4);
-    }
-    simulate(game2) {
-      const next = this.position.add(
-        this.vector.multiply(this.bulletSpeed * state.delta)
-      );
-      const current = game2.grid.get(this.position);
-      const nextNode = game2.grid.get(next);
-      const player = game2.player;
-      if (nextNode && nextNode !== game2.start && nextNode !== game2.end && current.passable(next, this.bulletScale / 2)) {
-        const { x, y } = player.position;
-        if (current.passable(player.position) && game2.grid.get(player.position) !== game2.start) {
-          if (next.dist(player.position) < (player.playerScale + this.bulletScale) / 2) {
-            player.attack(0.07);
-            return false;
-          }
-        }
-        this.position = next;
-        return true;
+    for (i = cells.length - 1; i > 0; i--) { var j = Math.floor(rng() * (i + 1)), tmp = cells[i]; cells[i] = cells[j]; cells[j] = tmp; }
+    var taken = [];
+    function pick(minDist) {
+      for (var k = 0; k < cells.length; k++) {
+        var c2 = cells[k];
+        if (c2.d < minDist) continue;
+        var ok = true;
+        for (var t = 0; t < taken.length; t++) if (Math.abs(taken[t].x - c2.x) + Math.abs(taken[t].y - c2.y) < 3) { ok = false; break; }
+        if (ok) { taken.push(c2); return c2; }
       }
-      return false;
-    }
-  };
-  var Enemy = class {
-    constructor(x, y, level, distance) {
-      __publicField(this, "level", level);
-      __publicField(this, "distance", distance);
-      __publicField(this, "position");
-      this.position = new Vec2(x, y);
-    }
-  };
-  var Item = class {
-    constructor(x, y) {
-      __publicField(this, "position");
-      this.position = new Vec2(x, y);
-    }
-  };
-  var Shield = class extends Item {
-    constructor(x, y) {
-      super(x + 0.5, y + 0.5);
-      __publicField(this, "shieldScale", 0.5);
-      __publicField(this, "grabbed");
-      __publicField(this, "fade", 0);
-    }
-    draw(game2) {
-      const renderer2 = game2.renderer;
-      const gl2 = renderer2.gl;
-      game2.shieldProgram.use();
-      gl2.uniform1f(game2.shieldProgram.fade, this.fade);
-      renderer2.modelMat = setMatrix(
-        this.position.x - this.shieldScale / 2,
-        this.position.y - this.shieldScale / 2,
-        this.shieldScale
-      );
-      renderer2.setMatrices();
-      gl2.drawArrays(gl2.TRIANGLE_STRIP, 0, 4);
-    }
-    simulate(game2) {
-      const { player } = game2;
-      if (this.grabbed) {
-        this.fade = (now() - this.grabbed) * config_default.TIME_DILATION / 300;
-        if (this.fade > 1) {
-          return false;
-        }
-      } else if (player.position.dist2(this.position) < 0.05) {
-        this.grabbed = now();
-        game2.player.shield = now();
-      }
-      return true;
-    }
-  };
-  var MiniMap = class extends Item {
-    constructor(x, y) {
-      super(x + 0.5, y + 0.5);
-      __publicField(this, "grabbed");
-      __publicField(this, "fade", 0);
-    }
-    draw(game2) {
-      const minimapScale = 1 / game2.grid.height;
-      const renderer2 = game2.renderer;
-      const gl2 = renderer2.gl;
-      const time = now();
-      const c = Math.cos(time / 1e3 % Math.PI * 2);
-      const s = Math.sin(time / 1e3 % Math.PI * 2);
-      const oldCam = game2.renderer.camera;
-      const scale = config_default.CAMERA_SCALE;
-      const r1 = c * minimapScale;
-      const r2 = s * minimapScale;
-      const drawPos = this.position.subtract(game2.player.position);
-      renderer2.camera = new Float32Array([
-        r1,
-        r2,
-        0,
-        0,
-        -r2,
-        r1,
-        0,
-        0,
-        0,
-        0,
-        1,
-        0,
-        scale * (drawPos.x - 0.1 * (r1 + r2)),
-        scale * (drawPos.y - 0.2 * (r1 - r2)),
-        1,
-        1
-        // -(game.player.x * scale) + this.x * scale, -(game.player.y * scale) + this.y * scale, 1, 1
-      ]);
-      game2.dropShadowShaders.use();
-      gl2.uniform1f(game2.dropShadowShaders.fade, this.fade);
-      renderer2.modelMat = setMatrix(
-        -0.1 / minimapScale,
-        -0.1 / minimapScale,
-        game2.grid.height * 1.2
-      );
-      renderer2.setMatrices();
-      gl2.drawArrays(gl2.TRIANGLE_STRIP, 0, 4);
-      game2.mazeShaders.use();
-      gl2.uniform1f(game2.mazeShaders.fade, this.fade);
-      game2.grid.draw(game2, true);
-      gl2.uniform1f(game2.mazeShaders.fade, 0);
-      game2.renderer.camera = oldCam;
-    }
-    simulate(game2) {
-      const { player } = game2;
-      if (this.grabbed) {
-        this.fade = (now() - this.grabbed) * config_default.TIME_DILATION / 300;
-        if (this.fade > 1) {
-          return false;
-        }
-      } else if (player.position.dist2(this.position) < 0.05) {
-        this.grabbed = now();
-        game2.minimapActivated = now();
-      }
-      return true;
-    }
-  };
-  var ProximityMine = class extends Enemy {
-    constructor(x, y, level, distance) {
-      super(x, y, level, distance);
-      __publicField(this, "maxEnemyScale", 0.2);
-      __publicField(this, "maxExplosionScale", 0.7);
-      __publicField(this, "enemyScale");
-      __publicField(this, "explosionScale", 0);
-      __publicField(this, "currentSpeed", 0);
-      __publicField(this, "chaseTime", 2500);
-      __publicField(this, "accelTime", 600);
-      __publicField(this, "explodeTime", 500);
-      __publicField(this, "maxSpeed");
-      __publicField(this, "startTime");
-      __publicField(this, "spent", false);
-      this.enemyScale = this.maxEnemyScale;
-      this.maxSpeed = config_default.INITIAL_PLAYER_SPEED * 0.8;
-    }
-    draw(game2) {
-      const renderer2 = game2.renderer;
-      const gl2 = renderer2.gl;
-      game2.proximityProgram.use();
-      renderer2.modelMat = setMatrix(
-        this.position.x - this.enemyScale / 2,
-        this.position.y - this.enemyScale / 2,
-        this.enemyScale
-      );
-      renderer2.setMatrices();
-      gl2.drawArrays(gl2.TRIANGLE_STRIP, 0, 4);
-      game2.explosionProgram.use();
-      renderer2.modelMat = setMatrix(
-        this.position.x - this.explosionScale / 2,
-        this.position.y - this.explosionScale / 2,
-        this.explosionScale
-      );
-      renderer2.setMatrices();
-      gl2.drawArrays(gl2.TRIANGLE_STRIP, 0, 4);
-    }
-    simulate(game2) {
-      const currentNode = game2.grid.get(this.position);
-      const player = game2.player;
-      const { x, y } = player.position;
-      const fullVec = player.position.subtract(this.position);
-      const normalVec = fullVec.normalize();
-      const dist = fullVec.dist2();
-      const lineOfSight = currentNode.passable(player.position);
-      if (!this.startTime && dist < 0.5 && lineOfSight) {
-        this.startTime = now();
-      } else if (this.startTime) {
-        let delta = (now() - this.startTime) * config_default.TIME_DILATION;
-        if (delta < this.chaseTime) {
-          if (dist > 1e-3 && lineOfSight) {
-            const t = (now() - this.startTime) / this.accelTime;
-            const speed = lerp(0, this.maxSpeed, t > 1 ? 1 : t);
-            this.position = this.position.add(
-              normalVec.multiply(speed * state.delta)
-            );
-          }
-        } else if (delta < this.chaseTime + this.explodeTime) {
-          delta -= this.chaseTime;
-          let percentDone;
-          if (delta > this.explodeTime / 2) {
-            percentDone = 2 - 2 * delta / this.explodeTime;
-            this.enemyScale = this.maxEnemyScale * percentDone;
-          } else {
-            percentDone = 2 * delta / this.explodeTime;
-          }
-          this.explosionScale = this.maxExplosionScale * percentDone;
-          const explosionDist = Math.pow(
-            (this.explosionScale + player.playerScale) / 2,
-            2
-          );
-          for (const enemy of game2.entities) {
-            if (enemy instanceof Shooter) {
-              const enemyVector = this.position.subtract(
-                enemy.position
-              );
-              const enemyDist = enemyVector.dist2();
-              if (enemyDist < Math.pow(
-                (this.explosionScale + enemy.enemyScale) / 2,
-                2
-              )) {
-                enemy.dying = true;
-              }
-            }
-          }
-          if (!this.spent && dist < explosionDist) {
-            player.attack(0.25);
-            this.spent = true;
-          }
-        } else {
-          return false;
-        }
-      }
-      return true;
-    }
-  };
-  var Shooter = class extends Enemy {
-    constructor(x, y, level, distance) {
-      super(x, y, level, distance);
-      __publicField(this, "maxEnemyScale", 0.13);
-      __publicField(this, "enemyScale");
-      __publicField(this, "prevShotTime", now());
-      __publicField(this, "dying", false);
-      __publicField(this, "dieStart");
-      __publicField(this, "clipSize");
-      __publicField(this, "roundsPerSecond");
-      __publicField(this, "coolDown");
-      __publicField(this, "currentClip", 0);
-      this.clipSize = Math.floor(Math.log((level + 2) * 1.9));
-      this.roundsPerSecond = Math.floor(Math.log(level + 2) * 3.5);
-      this.coolDown = 1e3;
-      this.enemyScale = this.maxEnemyScale;
-    }
-    draw(game2) {
-      const renderer2 = game2.renderer;
-      const gl2 = renderer2.gl;
-      game2.shooterProgram.use();
-      renderer2.modelMat = setMatrix(
-        this.position.x - this.enemyScale / 2,
-        this.position.y - this.enemyScale / 2,
-        this.enemyScale
-      );
-      renderer2.setMatrices();
-      gl2.drawArrays(gl2.TRIANGLE_STRIP, 0, 4);
-    }
-    simulate(game2) {
-      if (this.dying) {
-        if (!this.dieStart) {
-          this.dieStart = now();
-        } else {
-          const t = (now() - this.dieStart) * config_default.TIME_DILATION;
-          this.enemyScale = lerp(this.enemyScale, 0, t);
-          if (this.enemyScale <= 0) {
-            return false;
-          }
-        }
-        return true;
-      }
-      const delta = (now() - this.prevShotTime) * config_default.TIME_DILATION;
-      if (this.currentClip && delta > 1e3 / this.roundsPerSecond) {
-        this.currentClip -= 1;
-        this.shoot(game2);
-      } else if (this.currentClip === 0 && delta > this.coolDown) {
-        this.currentClip = this.clipSize;
-      }
-      return true;
-    }
-    shoot(game2) {
-      let vector = game2.player.position.subtract(this.position).normalize();
-      const bullet = new Bullet(this.position.x, this.position.y);
-      bullet.vector = vector;
-      game2.pendingEntities.push(bullet);
-      this.prevShotTime = now();
-    }
-  };
-
-  // player.ts
-  var PLAYER_SCALE = 0.04;
-  var Player = class {
-    constructor(game2) {
-      __publicField(this, "game", game2);
-      __publicField(this, "hp", 0);
-      __publicField(this, "speed", config_default.INITIAL_PLAYER_SPEED);
-      __publicField(this, "position");
-      __publicField(this, "program");
-      __publicField(this, "shieldProgram");
-      __publicField(this, "actualHP", 1);
-      __publicField(this, "playerScale", PLAYER_SCALE);
-      __publicField(this, "shield", 0);
-      __publicField(this, "lastHitTime", now());
-      const renderer2 = game2.renderer;
-      this.program = new Program(renderer2, vertex, playerFrag);
-      this.shieldProgram = new Program(renderer2, vertex, playerShieldFrag);
-    }
-    start(x, y) {
-      this.position = new Vec2(x + 0.5, y + 0.5);
-    }
-    setHP(val) {
-      this.lastHitTime = now();
-      this.actualHP = val;
-    }
-    attack(damage) {
-      if ((now() - this.shield) * config_default.TIME_DILATION < config_default.SHIELD_DURATION) {
-        return;
-      }
-      if (this.game.grid.get(this.position) === this.game.start) {
-        return;
-      }
-      if (Math.abs(this.hp - this.actualHP) < 0.01) {
-        this.lastHitTime = now();
-      }
-      this.actualHP -= damage;
-      if (this.actualHP < 0) {
-        this.actualHP = 0;
-      }
-    }
-    circularIn(t) {
-      return t * t;
-    }
-    simulate() {
-      const t = this.circularIn((now() - this.lastHitTime) / 800);
-      this.hp = lerp(this.hp, this.actualHP, t > 1 ? 1 : t < 0 ? 0 : t);
-      if (this.hp < 0.15 && this.actualHP < 0.15) {
-        this.actualHP = 0;
-      }
-    }
-    draw() {
-      const renderer2 = this.game.renderer;
-      const gl2 = renderer2.gl;
-      const delta = (now() - this.shield) * config_default.TIME_DILATION;
-      if (delta < config_default.SHIELD_DURATION) {
-        this.shieldProgram.use();
-        const FADE_TIME = 400;
-        const scalar = delta < FADE_TIME ? delta / FADE_TIME : config_default.SHIELD_DURATION - delta < FADE_TIME ? (config_default.SHIELD_DURATION - delta) / FADE_TIME : 1;
-        const scale = PLAYER_SCALE * 2 * scalar;
-        renderer2.modelMat = setMatrix(
-          this.position.x - scale / 2,
-          this.position.y - scale / 2,
-          scale
-        );
-        renderer2.setMatrices();
-        gl2.drawArrays(gl2.TRIANGLE_STRIP, 0, 4);
-      }
-      this.program.use();
-      gl2.bindBuffer(gl2.ARRAY_BUFFER, renderer2.squareBuffer);
-      gl2.vertexAttribPointer(this.program.vertPos, 2, gl2.FLOAT, false, 0, 0);
-      renderer2.modelMat = setMatrix(
-        this.position.x - PLAYER_SCALE / 2,
-        this.position.y - PLAYER_SCALE / 2,
-        PLAYER_SCALE
-      );
-      renderer2.setMatrices();
-      gl2.uniform1f(this.program.hp, this.hp);
-      gl2.drawArrays(gl2.TRIANGLE_STRIP, 0, 4);
-    }
-  };
-
-  // game.ts
-  var Game = class {
-    constructor(renderer2) {
-      __publicField(this, "renderer", renderer2);
-      __publicField(this, "grid");
-      __publicField(this, "start");
-      __publicField(this, "end");
-      __publicField(this, "entities");
-      __publicField(this, "pendingEntities");
-      __publicField(this, "player");
-      __publicField(this, "downMap", {});
-      __publicField(this, "startTime", now());
-      __publicField(this, "minimapActivated", 0);
-      __publicField(this, "level", 0);
-      __publicField(this, "maxLevel", 0);
-      __publicField(this, "shadowBuffer");
-      __publicField(this, "shadowCount", 0);
-      __publicField(this, "mazeShaders");
-      __publicField(this, "bulletShaders");
-      __publicField(this, "flashlightShaders");
-      __publicField(this, "shadowShaders");
-      __publicField(this, "indicatorShaders");
-      __publicField(this, "dropShadowShaders");
-      __publicField(this, "shooterProgram");
-      __publicField(this, "proximityProgram");
-      __publicField(this, "explosionProgram");
-      __publicField(this, "shieldProgram");
-      /** Pointer (mouse / touch) steering: the id of the active pointer and its position. */
-      __publicField(this, "pointerId", null);
-      __publicField(this, "pointerPos", [0, 0]);
-      /** Called when Gerry reaches home (new level) or gets lost (back to level 1). */
-      __publicField(this, "onLevelChange", () => {
-      });
-      __publicField(this, "onLost", () => {
-      });
-      this.mazeShaders = new Program(renderer2, vertex, hallFrag);
-      this.shooterProgram = new Program(renderer2, vertex, enemyFrag);
-      this.bulletShaders = new Program(renderer2, vertex, bulletFrag);
-      this.proximityProgram = new Program(renderer2, vertex, proximityFrag);
-      this.explosionProgram = new Program(renderer2, vertex, explosionFrag);
-      this.shadowShaders = new Program(renderer2, vertex, shadowFrag);
-      this.flashlightShaders = new Program(renderer2, vertex, flashlightFrag);
-      this.indicatorShaders = new Program(renderer2, vertex, indicatorFrag);
-      this.dropShadowShaders = new Program(renderer2, vertex, dropShadowFrag);
-      this.shieldProgram = new Program(renderer2, vertex, shieldFrag);
-      this.player = new Player(this);
-      this.buildWorld();
-      const keyName = (evt) => {
-        switch (evt.code) {
-          case "KeyW":
-            return "w";
-          case "KeyA":
-            return "a";
-          case "KeyS":
-            return "s";
-          case "KeyD":
-            return "d";
-        }
-        return evt.key.toLowerCase();
-      };
-      addEventListener("keydown", (evt) => {
-        const key = keyName(evt);
-        if (key.startsWith("arrow")) {
-          evt.preventDefault();
-        }
-        this.downMap[key] = 1;
-      });
-      addEventListener("keyup", (evt) => {
-        this.downMap[keyName(evt)] = 0;
-      });
-      addEventListener("blur", () => this.releaseInput());
-      const canvas = renderer2.canvas;
-      canvas.addEventListener("pointerdown", (evt) => {
-        if (evt.pointerType === "mouse" && evt.button !== 0) {
-          return;
-        }
-        evt.preventDefault();
-        this.pointerId = evt.pointerId;
-        this.pointerPos = [evt.clientX, evt.clientY];
-        try {
-          canvas.setPointerCapture(evt.pointerId);
-        } catch (e) {
-        }
-      });
-      canvas.addEventListener("pointermove", (evt) => {
-        if (evt.pointerId === this.pointerId) {
-          this.pointerPos = [evt.clientX, evt.clientY];
-        }
-      });
-      const release = (evt) => {
-        if (evt.pointerId === this.pointerId) {
-          this.pointerId = null;
-        }
-      };
-      canvas.addEventListener("pointerup", release);
-      canvas.addEventListener("pointercancel", release);
-      canvas.addEventListener("lostpointercapture", release);
-      canvas.addEventListener("contextmenu", (evt) => evt.preventDefault());
-    }
-    releaseInput() {
-      this.downMap = {};
-      this.pointerId = null;
-    }
-    /** Distance (CSS px) from the screen centre that gives full walking speed. */
-    maxPointerDistance() {
-      const canvas = this.renderer.canvas;
-      const shortSide = Math.min(canvas.clientWidth, canvas.clientHeight);
-      return Math.max(60, Math.min(config_default.MAX_TOUCH_DISTANCE, shortSide * 0.3));
-    }
-    /** Start again from the first (2x2) maze. */
-    restart() {
-      this.level = 0;
-      this.player.setHP(1);
-      this.player.hp = 0;
-      this.player.shield = 0;
-      this.buildWorld();
-    }
-    buildWorld() {
-      this.entities = [];
-      this.pendingEntities = [];
-      this.minimapActivated = 0;
-      const size = logarithmicProgression(this.level);
-      [this.grid, this.start, this.end] = grid_default(size, size);
-      this.onLevelChange(this.level, this.maxLevel);
-      const enemyTypes = [ProximityMine, Shooter];
-      const itemTypes = [MiniMap, Shield];
-      for (const key in this.grid.nodes) {
-        const node = this.grid.nodes[key];
-        if (node !== this.start && node !== this.end) {
-          if (random(0, 25) === 0) {
-            const Item2 = itemTypes[random(0, itemTypes.length)];
-            this.entities.push(
-              new Item2(node.position.x, node.position.y)
-            );
-          }
-          const entityCount = random(0, 2);
-          for (let i = 0; i < entityCount; i += 1) {
-            const Enemy2 = enemyTypes[random(0, enemyTypes.length)];
-            const enemy = new Enemy2(
-              node.position.x + 0.2 + Math.random() * 0.6,
-              node.position.y + 0.2 + Math.random() * 0.6,
-              this.level,
-              node.distance
-            );
-            this.entities.push(enemy);
-          }
-        }
-      }
-      this.player.start(this.start.position.x, this.start.position.y);
-    }
-    processInput() {
-      const { player, grid, downMap } = this;
-      let { x, y } = player.position;
-      const px = x;
-      const py = y;
-      const current = grid.get(player.position);
-      if (this.pointerId === null) {
-        if (downMap.arrowup) {
-          y -= player.speed * state.delta;
-        }
-        if (downMap.arrowdown) {
-          y += player.speed * state.delta;
-        }
-        if (downMap.arrowleft) {
-          x -= player.speed * state.delta;
-        }
-        if (downMap.arrowright) {
-          x += player.speed * state.delta;
-        }
-        if (downMap.w) {
-          y -= player.speed * state.delta;
-        }
-        if (downMap.s) {
-          y += player.speed * state.delta;
-        }
-        if (downMap.a) {
-          x -= player.speed * state.delta;
-        }
-        if (downMap.d) {
-          x += player.speed * state.delta;
-        }
-      } else {
-        const rect = this.renderer.canvas.getBoundingClientRect();
-        let actualVector = [
-          this.pointerPos[0] - (rect.left + rect.width / 2),
-          this.pointerPos[1] - (rect.top + rect.height / 2)
-        ];
-        const maxDistance = this.maxPointerDistance();
-        const length = Math.sqrt(
-          actualVector[0] * actualVector[0] + actualVector[1] * actualVector[1]
-        );
-        if (length > maxDistance) {
-          actualVector = normalize(actualVector);
-        } else {
-          actualVector = [
-            actualVector[0] / maxDistance,
-            actualVector[1] / maxDistance
-          ];
-        }
-        x += actualVector[0] * player.speed * state.delta;
-        y += actualVector[1] * player.speed * state.delta;
-      }
-      let xoffset = 0.01;
-      let yoffset = xoffset;
-      if (px % 1 < 0.5) {
-        xoffset *= -1;
-      }
-      if (py % 1 < 0.5) {
-        yoffset *= -1;
-      }
-      if (current.passable(new Vec2(x + xoffset, py + yoffset))) {
-        player.position.x = x;
-      }
-      if (current.passable(new Vec2(px + xoffset, y + yoffset))) {
-        player.position.y = y;
-      }
-      current.touched = false;
-      if (!current.time) {
-        current.time = now();
-      }
-    }
-    buildShadows() {
-      let points = [];
-      const shadowScale = 500;
-      for (const key in this.grid.nodes) {
-        let buildShadow = function(x2, y2, dx, dy) {
-          const ray1 = normalize([x2 - px, y2 - py]);
-          const ray2 = normalize([dx - px, dy - py]);
-          const p1 = [
-            x2 + ray1[0] * shadowScale,
-            y2 + ray1[1] * shadowScale
-          ];
-          const p2 = [
-            dx + ray2[0] * shadowScale,
-            dy + ray2[1] * shadowScale
-          ];
-          points = points.concat([x2, y2], p1, [dx, dy], p1, [dx, dy], p2);
-        };
-        const node = this.grid.nodes[key];
-        const { x: nx, y: ny } = node.position;
-        const { x: px, y: py } = this.player.position;
-        const x = px - nx;
-        const y = py - ny;
-        if (x * x + y * y < 2 * 2) {
-          if (!node.passable(new Vec2(nx, ny - 1))) {
-            buildShadow(nx, ny, nx + 1, ny);
-          }
-          if (!node.passable(new Vec2(nx - 1, ny))) {
-            buildShadow(nx, ny, nx, ny + 1);
-          }
-        }
-      }
-      const { gl: gl2 } = this.renderer;
-      if (this.shadowBuffer) {
-        gl2.deleteBuffer(this.shadowBuffer);
-      }
-      this.shadowBuffer = gl2.createBuffer();
-      gl2.bindBuffer(gl2.ARRAY_BUFFER, this.shadowBuffer);
-      const floatArray = new Float32Array(points);
-      gl2.bufferData(gl2.ARRAY_BUFFER, floatArray, gl2.STREAM_DRAW);
-      this.shadowCount = floatArray.length / 2;
-    }
-    draw() {
-      const time = now();
-      state.delta = state.lastFrame ? Math.min((time - state.lastFrame) / 1e3, 0.1) * config_default.TIME_DILATION : 0;
-      state.lastFrame = time;
-      this.processInput();
-      const player = this.player;
-      const SCALE = config_default.CAMERA_SCALE;
-      this.renderer.camera = new Float32Array([
-        SCALE,
-        0,
-        0,
-        0,
-        0,
-        SCALE,
-        0,
-        0,
-        0,
-        0,
-        1,
-        0,
-        -SCALE * player.position.x,
-        -SCALE * player.position.y,
-        1,
-        1
-      ]);
-      this.buildShadows();
-      const gl2 = this.renderer.gl;
-      this.grid.draw(this, false);
-      const removedEntities = [];
-      this.entities = this.entities.concat(this.pendingEntities);
-      this.pendingEntities = [];
-      for (const entity of this.entities) {
-        if (Math.abs(player.position.x - entity.position.x) > config_default.RENDER_AOE || Math.abs(player.position.y - entity.position.y) > config_default.RENDER_AOE) {
-          continue;
-        }
-        const alive = entity.simulate(this);
-        if (alive) {
-          entity.draw(this);
-        } else {
-          removedEntities.push(entity);
-        }
-      }
-      for (const entity of removedEntities) {
-        this.entities.splice(this.entities.indexOf(entity), 1);
-      }
-      player.simulate();
-      player.draw();
-      this.flashlightShaders.use();
-      this.renderer.modelMat = setMatrix(
-        player.position.x - FLASHLIGHT_SCALE,
-        player.position.y - FLASHLIGHT_SCALE,
-        FLASHLIGHT_SCALE * 2
-      );
-      this.renderer.setMatrices();
-      gl2.uniform1f(this.flashlightShaders.hp, this.player.hp);
-      gl2.uniform1f(
-        this.flashlightShaders.t,
-        (now() - this.startTime) / 100
-      );
-      gl2.drawArrays(gl2.TRIANGLE_STRIP, 0, 4);
-      if (this.shadowCount) {
-        this.shadowShaders.use();
-        gl2.bindBuffer(gl2.ARRAY_BUFFER, this.shadowBuffer);
-        gl2.vertexAttribPointer(
-          this.mazeShaders.vertPos,
-          2,
-          gl2.FLOAT,
-          false,
-          0,
-          0
-        );
-        this.renderer.modelMat = setMatrix(0, 0, 1);
-        this.renderer.setMatrices();
-        gl2.uniform1f(this.shadowShaders.hp, this.player.hp);
-        gl2.drawArrays(gl2.TRIANGLES, 0, this.shadowCount);
-      }
-      if ((now() - this.minimapActivated) * config_default.TIME_DILATION < config_default.MINIMAP_DURATION) {
-        const renderer2 = this.renderer;
-        const unitsPerPixel = 2 * renderer2.viewHalfHeight / Math.max(1, renderer2.canvas.clientHeight);
-        const shortSide = Math.min(
-          renderer2.canvas.clientWidth,
-          renderer2.canvas.clientHeight
-        );
-        const size = Math.max(90, Math.min(180, shortSide * 0.2)) * unitsPerPixel;
-        const margin = 12 * unitsPerPixel;
-        const top = 64 * unitsPerPixel;
-        const minimapScale = size / this.grid.height;
-        renderer2.camera = new Float32Array([
-          minimapScale,
-          0,
-          0,
-          0,
-          0,
-          minimapScale,
-          0,
-          0,
-          0,
-          0,
-          1,
-          0,
-          renderer2.viewHalfWidth - margin - size,
-          -renderer2.viewHalfHeight + top,
-          1,
-          1
-        ]);
-        this.grid.draw(this, true);
-      }
-      if (player.hp < 0.01 && player.actualHP < 1 || player.hp >= 1.5 && player.actualHP > 1.5) {
-        const reached = this.level;
-        const lost = player.hp <= 1;
-        if (lost) {
-          this.level = 0;
-        } else {
-          this.level += 1;
-        }
-        if (this.level > this.maxLevel) {
-          this.maxLevel = this.level;
-        }
-        player.setHP(1);
-        this.buildWorld();
-        if (lost) {
-          this.onLost(reached);
-        }
-      }
-      const playerNode = this.grid.get(player.position);
-      if (playerNode === this.end && player.actualHP < 1.8) {
-        player.setHP(1.8);
-        this.entities = [];
-      }
-    }
-  };
-
-  // audio/song.ts
-  function getPitch(root, n) {
-    return root * Math.pow(2, (n - 49) / 12);
-  }
-  var Channel = class {
-    constructor(context, parent, channel, ticksPerBeat, beatsPerMinute, beatsPerBar) {
-      __publicField(this, "context", context);
-      __publicField(this, "parent", parent);
-      __publicField(this, "channel", channel);
-      __publicField(this, "ticksPerBeat", ticksPerBeat);
-      __publicField(this, "beatsPerMinute", beatsPerMinute);
-      __publicField(this, "beatsPerBar", beatsPerBar);
-      __publicField(this, "oscillatorPool", []);
-      __publicField(this, "gainPool", []);
-      __publicField(this, "finalTime", 0);
-    }
-    playSequence(sequenceNumber, offset) {
-      const sequence = this.channel[1][sequenceNumber];
-      const speed = 60 / (this.ticksPerBeat * this.beatsPerMinute);
-      if (!sequence) {
-        return;
-      }
-      for (const note of sequence) {
-        for (let pIdx = 0; pIdx < note.p.length; pIdx += 1) {
-          const point = note.p[pIdx];
-          const t = point.t * speed + offset;
-          for (let i = 0; i < note.n.length; i += 1) {
-            const pitch = note.n[i];
-            const [oscillator, gainNode] = this.get(i);
-            if (pIdx === 0) {
-              gainNode.gain.setValueAtTime(point.v / 100, t + 0.01);
-            } else {
-              gainNode.gain.exponentialRampToValueAtTime(
-                point.v / 100 || 1e-5,
-                t - 0.03
-              );
-            }
-            if (pIdx === note.p.length - 1) {
-              gainNode.gain.exponentialRampToValueAtTime(1e-4, t);
-            }
-            const pitchHz = pIdx === note.p.length - 1 ? 0 : getPitch(440, pitch - 8);
-            oscillator.frequency.setValueAtTime(pitchHz, t);
-            if (t > this.finalTime) {
-              this.finalTime = t;
-            }
-          }
-        }
-      }
-    }
-    /** Schedule the whole song starting at `startTime` (AudioContext seconds). Returns when it ends. */
-    play(startTime) {
-      this.finalTime = 0;
-      for (let barNumber = 0; barNumber < this.channel[2].length; barNumber += 1) {
-        const sequenceNumber = this.channel[2][barNumber] - 1;
-        this.playSequence(
-          sequenceNumber,
-          startTime + barNumber * this.beatsPerBar * 60 / this.beatsPerMinute
-        );
-      }
-      return this.finalTime;
-    }
-    get(n) {
-      if (n >= this.oscillatorPool.length) {
-        const oscillator = this.context.createOscillator();
-        const gainNode = this.context.createGain();
-        gainNode.connect(this.parent);
-        oscillator.connect(gainNode);
-        oscillator.frequency.setValueAtTime(0, 0);
-        oscillator.type = this.channel[0].wave;
-        oscillator.start();
-        this.oscillatorPool.push(oscillator);
-        this.gainPool.push(gainNode);
-      }
-      return [this.oscillatorPool[n], this.gainPool[n]];
-    }
-  };
-  var Song = class {
-    constructor(channels2, ticksPerBeat, beatsPerMinute, beatsPerBar, loopBars2) {
-      __publicField(this, "beatsPerMinute", beatsPerMinute);
-      __publicField(this, "beatsPerBar", beatsPerBar);
-      __publicField(this, "loopBars", loopBars2);
-      __publicField(this, "channels", []);
-      __publicField(this, "context");
-      __publicField(this, "master");
-      __publicField(this, "nextStart", 0);
-      __publicField(this, "timer", 0);
-      __publicField(this, "muted", false);
-      const context = this.context = new AudioContext();
-      const gainNode = this.master = context.createGain();
-      gainNode.gain.value = 0.02;
-      gainNode.connect(context.destination);
-      for (const channel of channels2) {
-        this.channels.push(
-          new Channel(
-            context,
-            gainNode,
-            channel,
-            ticksPerBeat,
-            beatsPerMinute,
-            beatsPerBar
-          )
-        );
-      }
-    }
-    /**
-     * Start the looping music. The next loop is scheduled on the audio clock
-     * shortly before the current one ends, so suspending the context (pause,
-     * hidden tab) simply holds the music where it is.
-     */
-    play() {
-      this.nextStart = this.context.currentTime + 0.1;
-      this.scheduleLoop();
-      this.timer = window.setInterval(() => {
-        if (this.context.currentTime > this.nextStart - 1) {
-          this.scheduleLoop();
-        }
-      }, 250);
-    }
-    scheduleLoop() {
-      const start = this.nextStart;
-      let end = start;
-      for (const channel of this.channels) {
-        end = Math.max(end, channel.play(start));
-      }
-      this.nextStart = end + 0.8;
-    }
-    setMuted(muted2) {
-      this.muted = muted2;
-      this.master.gain.setValueAtTime(muted2 ? 0 : 0.02, this.context.currentTime);
-    }
-    suspend() {
-      if (this.context.state === "running") {
-        this.context.suspend();
-      }
-    }
-    resume() {
-      if (this.context.state === "suspended") {
-        this.context.resume();
-      }
-    }
-  };
-
-  // audio/waves.ts
-  var SQUARE = "square";
-  var TRIANGLE = "triangle";
-  var WHITE = "sawtooth";
-
-  // audio/envelopes.ts
-  var SUDDEN = 0;
-  var SMOOTH = 1;
-
-  // audio/filters.ts
-  var SUSTAIN_SHARP = 0;
-
-  // music/cartoonGraveyard3.ts
-  var bpm = 151;
-  var bpb = 8;
-  var tpb = 4;
-  var loopBars = 14;
-  var channels = [
-    [{
-      wave: TRIANGLE,
-      envelope: SMOOTH,
-      filter: SUSTAIN_SHARP
-    }, [[{
-      n: [54],
-      p: [{
-        t: 0,
-        b: 0,
-        v: 100
-      }, {
-        t: 2,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [55],
-      p: [{
-        t: 4,
-        b: 0,
-        v: 100
-      }, {
-        t: 6,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [54],
-      p: [{
-        t: 8,
-        b: 0,
-        v: 100
-      }, {
-        t: 10,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [51],
-      p: [{
-        t: 12,
-        b: 0,
-        v: 100
-      }, {
-        t: 14,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [47],
-      p: [{
-        t: 16,
-        b: 0,
-        v: 100
-      }, {
-        t: 18,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [56, 55],
-      p: [{
-        t: 24,
-        b: 0,
-        v: 100
-      }, {
-        t: 26,
-        b: 0,
-        v: 100
-      }]
-    }], [{
-      n: [54],
-      p: [{
-        t: 0,
-        b: 0,
-        v: 100
-      }, {
-        t: 2,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [50],
-      p: [{
-        t: 4,
-        b: 0,
-        v: 100
-      }, {
-        t: 6,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [47],
-      p: [{
-        t: 8,
-        b: 0,
-        v: 100
-      }, {
-        t: 10,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [44],
-      p: [{
-        t: 10,
-        b: 0,
-        v: 100
-      }, {
-        t: 12,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [42],
-      p: [{
-        t: 12,
-        b: 0,
-        v: 100
-      }, {
-        t: 14,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [42],
-      p: [{
-        t: 16,
-        b: 0,
-        v: 100
-      }, {
-        t: 18,
-        b: 0,
-        v: 100
-      }]
-    }], [{
-      n: [56],
-      p: [{
-        t: 0,
-        b: 0,
-        v: 100
-      }, {
-        t: 2,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [56],
-      p: [{
-        t: 2,
-        b: 0,
-        v: 100
-      }, {
-        t: 4,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [59],
-      p: [{
-        t: 4,
-        b: 0,
-        v: 100
-      }, {
-        t: 6,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [63],
-      p: [{
-        t: 8,
-        b: 0,
-        v: 100
-      }, {
-        t: 10,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [66],
-      p: [{
-        t: 10,
-        b: 0,
-        v: 100
-      }, {
-        t: 12,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [67],
-      p: [{
-        t: 12,
-        b: 0,
-        v: 100
-      }, {
-        t: 14,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [71],
-      p: [{
-        t: 16,
-        b: 0,
-        v: 100
-      }, {
-        t: 18,
-        b: 0,
-        v: 100
-      }]
-    }], [{
-      n: [54],
-      p: [{
-        t: 0,
-        b: 0,
-        v: 100
-      }, {
-        t: 4,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [51],
-      p: [{
-        t: 4,
-        b: 0,
-        v: 100
-      }, {
-        t: 8,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [56],
-      p: [{
-        t: 8,
-        b: 0,
-        v: 100
-      }, {
-        t: 12,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [59],
-      p: [{
-        t: 12,
-        b: 0,
-        v: 100
-      }, {
-        t: 16,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [54],
-      p: [{
-        t: 16,
-        b: 0,
-        v: 100
-      }, {
-        t: 20,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [51],
-      p: [{
-        t: 20,
-        b: 0,
-        v: 100
-      }, {
-        t: 24,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [47],
-      p: [{
-        t: 24,
-        b: 0,
-        v: 100
-      }, {
-        t: 28,
-        b: 0,
-        v: 100
-      }]
-    }], [{
-      n: [56],
-      p: [{
-        t: 0,
-        b: 0,
-        v: 100
-      }, {
-        t: 2,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [56],
-      p: [{
-        t: 2,
-        b: 0,
-        v: 100
-      }, {
-        t: 4,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [54],
-      p: [{
-        t: 4,
-        b: 0,
-        v: 100
-      }, {
-        t: 6,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [51],
-      p: [{
-        t: 8,
-        b: 0,
-        v: 100
-      }, {
-        t: 10,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [50],
-      p: [{
-        t: 10,
-        b: 0,
-        v: 100
-      }, {
-        t: 12,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [47],
-      p: [{
-        t: 12,
-        b: 0,
-        v: 100
-      }, {
-        t: 14,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [44, 43],
-      p: [{
-        t: 16,
-        b: 0,
-        v: 100
-      }, {
-        t: 18,
-        b: 0,
-        v: 100
-      }]
-    }], [{
-      n: [54],
-      p: [{
-        t: 0,
-        b: 0,
-        v: 100
-      }, {
-        t: 4,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [51],
-      p: [{
-        t: 4,
-        b: 0,
-        v: 100
-      }, {
-        t: 8,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [56],
-      p: [{
-        t: 8,
-        b: 0,
-        v: 100
-      }, {
-        t: 12,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [59],
-      p: [{
-        t: 12,
-        b: 0,
-        v: 100
-      }, {
-        t: 16,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [60],
-      p: [{
-        t: 16,
-        b: 0,
-        v: 100
-      }, {
-        t: 20,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [59],
-      p: [{
-        t: 20,
-        b: 0,
-        v: 100
-      }, {
-        t: 24,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [63],
-      p: [{
-        t: 24,
-        b: 0,
-        v: 100
-      }, {
-        t: 28,
-        b: 0,
-        v: 100
-      }]
-    }], [{
-      n: [56],
-      p: [{
-        t: 0,
-        b: 0,
-        v: 100
-      }, {
-        t: 2,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [55],
-      p: [{
-        t: 2,
-        b: 0,
-        v: 100
-      }, {
-        t: 4,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [56],
-      p: [{
-        t: 4,
-        b: 0,
-        v: 100
-      }, {
-        t: 6,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [59],
-      p: [{
-        t: 6,
-        b: 0,
-        v: 100
-      }, {
-        t: 8,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [56],
-      p: [{
-        t: 8,
-        b: 0,
-        v: 100
-      }, {
-        t: 10,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [55],
-      p: [{
-        t: 10,
-        b: 0,
-        v: 100
-      }, {
-        t: 12,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [56],
-      p: [{
-        t: 12,
-        b: 0,
-        v: 100
-      }, {
-        t: 14,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [59],
-      p: [{
-        t: 14,
-        b: 0,
-        v: 100
-      }, {
-        t: 16,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [56],
-      p: [{
-        t: 16,
-        b: 0,
-        v: 100
-      }, {
-        t: 18,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [55],
-      p: [{
-        t: 18,
-        b: 0,
-        v: 100
-      }, {
-        t: 20,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [54, 59],
-      p: [{
-        t: 24,
-        b: 0,
-        v: 100
-      }, {
-        t: 26,
-        b: 0,
-        v: 100
-      }]
-    }], [{
-      n: [56],
-      p: [{
-        t: 0,
-        b: 0,
-        v: 100
-      }, {
-        t: 2,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [55],
-      p: [{
-        t: 2,
-        b: 0,
-        v: 100
-      }, {
-        t: 4,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [56],
-      p: [{
-        t: 4,
-        b: 0,
-        v: 100
-      }, {
-        t: 6,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [59],
-      p: [{
-        t: 6,
-        b: 0,
-        v: 100
-      }, {
-        t: 8,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [56],
-      p: [{
-        t: 8,
-        b: 0,
-        v: 100
-      }, {
-        t: 10,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [55],
-      p: [{
-        t: 10,
-        b: 0,
-        v: 100
-      }, {
-        t: 12,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [54],
-      p: [{
-        t: 12,
-        b: 0,
-        v: 100
-      }, {
-        t: 14,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [51],
-      p: [{
-        t: 14,
-        b: 0,
-        v: 100
-      }, {
-        t: 16,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [50],
-      p: [{
-        t: 16,
-        b: 0,
-        v: 100
-      }, {
-        t: 18,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [47],
-      p: [{
-        t: 18,
-        b: 0,
-        v: 100
-      }, {
-        t: 20,
-        b: 0,
-        v: 100
-      }]
-    }]], [1, 2, 1, 2, 3, 5, 4, 6, 4, 6, 1, 2, 7, 8, 1, 1]],
-    [{
-      wave: SQUARE,
-      envelope: SUDDEN,
-      filter: SUSTAIN_SHARP
-    }, [[{
-      n: [35],
-      p: [{
-        t: 4,
-        b: 0,
-        v: 100
-      }, {
-        t: 8,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [43],
-      p: [{
-        t: 12,
-        b: 0,
-        v: 100
-      }, {
-        t: 16,
-        b: 0,
-        v: 100
-      }]
-    }], [{
-      n: [44],
-      p: [{
-        t: 4,
-        b: 0,
-        v: 100
-      }, {
-        t: 8,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [38],
-      p: [{
-        t: 12,
-        b: 0,
-        v: 100
-      }, {
-        t: 16,
-        b: 0,
-        v: 100
-      }]
-    }], [{
-      n: [38],
-      p: [{
-        t: 4,
-        b: 0,
-        v: 100
-      }, {
-        t: 8,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [31],
-      p: [{
-        t: 12,
-        b: 0,
-        v: 100
-      }, {
-        t: 16,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [38],
-      p: [{
-        t: 20,
-        b: 0,
-        v: 100
-      }, {
-        t: 24,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [35],
-      p: [{
-        t: 28,
-        b: 0,
-        v: 100
-      }, {
-        t: 32,
-        b: 0,
-        v: 100
-      }]
-    }], [{
-      n: [35],
-      p: [{
-        t: 0,
-        b: 0,
-        v: 100
-      }, {
-        t: 4,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [38],
-      p: [{
-        t: 8,
-        b: 0,
-        v: 100
-      }, {
-        t: 12,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [35],
-      p: [{
-        t: 16,
-        b: 0,
-        v: 100
-      }, {
-        t: 20,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [38],
-      p: [{
-        t: 24,
-        b: 0,
-        v: 100
-      }, {
-        t: 28,
-        b: 0,
-        v: 100
-      }]
-    }], [], [], [], []], [1, 2, 1, 2, 1, 2, 3, 3, 3, 3, 1, 2, 4, 4, 1, 1]],
-    [{
-      wave: SQUARE,
-      envelope: SUDDEN,
-      filter: SUSTAIN_SHARP
-    }, [[{
-      n: [18],
-      p: [{
-        t: 0,
-        b: 0,
-        v: 100
-      }, {
-        t: 4,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [26],
-      p: [{
-        t: 8,
-        b: 0,
-        v: 100
-      }, {
-        t: 12,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [18],
-      p: [{
-        t: 16,
-        b: 0,
-        v: 100
-      }, {
-        t: 20,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [30],
-      p: [{
-        t: 24,
-        b: 0,
-        v: 100
-      }, {
-        t: 28,
-        b: 0,
-        v: 100
-      }]
-    }], [{
-      n: [18],
-      p: [{
-        t: 0,
-        b: 0,
-        v: 100
-      }, {
-        t: 4,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [26],
-      p: [{
-        t: 8,
-        b: 0,
-        v: 100
-      }, {
-        t: 12,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [18],
-      p: [{
-        t: 16,
-        b: 0,
-        v: 100
-      }, {
-        t: 20,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [23],
-      p: [{
-        t: 24,
-        b: 0,
-        v: 100
-      }, {
-        t: 28,
-        b: 0,
-        v: 100
-      }]
-    }], [{
-      n: [26],
-      p: [{
-        t: 0,
-        b: 0,
-        v: 100
-      }, {
-        t: 4,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [19],
-      p: [{
-        t: 8,
-        b: 0,
-        v: 100
-      }, {
-        t: 12,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [26],
-      p: [{
-        t: 16,
-        b: 0,
-        v: 100
-      }, {
-        t: 20,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [23],
-      p: [{
-        t: 24,
-        b: 0,
-        v: 100
-      }, {
-        t: 28,
-        b: 0,
-        v: 100
-      }]
-    }], [{
-      n: [18],
-      p: [{
-        t: 4,
-        b: 0,
-        v: 100
-      }, {
-        t: 8,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [19],
-      p: [{
-        t: 12,
-        b: 0,
-        v: 100
-      }, {
-        t: 16,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [18],
-      p: [{
-        t: 20,
-        b: 0,
-        v: 100
-      }, {
-        t: 24,
-        b: 0,
-        v: 100
-      }]
-    }, {
-      n: [20, 18],
-      p: [{
-        t: 28,
-        b: 0,
-        v: 100
-      }, {
-        t: 32,
-        b: 0,
-        v: 100
-      }]
-    }], [], [], [], []], [1, 1, 1, 1, 1, 1, 3, 3, 3, 3, 1, 1, 4, 4, 1, 1]],
-    [{
-      wave: WHITE,
-      envelope: SUDDEN
-    }, [[], [], [], [], [], [], [], []], [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
-  ];
-
-  // main.ts
-  var STORAGE_PREFIX = "get-gerry-home:";
-  function load(key) {
-    try {
-      return localStorage.getItem(STORAGE_PREFIX + key);
-    } catch (e) {
       return null;
     }
+    sentries = []; mines = []; pickups = [];
+    var nS = Math.min(lv, 7), nM = Math.min(1 + Math.floor(lv / 2), 6), c3, p;
+    for (i = 0; i < nS; i++) { c3 = pick(7); if (c3) { p = cellCenter(c3); sentries.push({ x: p.x, y: p.y, cell: c3, state: 'idle', t: rng() * 0.8, burst: 0, alive: true, angle: 0 }); } }
+    for (i = 0; i < nM; i++) { c3 = pick(6); if (c3) { p = cellCenter(c3); mines.push({ x: p.x, y: p.y, awake: false, fuse: -1, path: [], repath: 0, alive: true, chain: -1 }); } }
+    [['shield', 6], ['map', 8], ['oil', 6], ['star', 5], ['star', 9], ['star', 12]].forEach(function (spec) {
+      var c4 = pick(spec[1]);
+      if (c4) { var pp = cellCenter(c4); pickups.push({ kind: spec[0], x: pp.x, y: pp.y, taken: false, phase: rng() * 6.28 }); }
+    });
   }
-  function save(key, value) {
-    try {
-      localStorage.setItem(STORAGE_PREFIX + key, value);
-    } catch (e) {
-    }
+
+  function saveRun() {
+    runs[mode] = { level: level, score: score, seed: runSeed, time: Math.floor(runTime) };
+    store.set('runs', runs);
   }
-  var $ = (id) => document.getElementById(id);
-  var hudLevel = $("hud-level");
-  var hudBest = $("hud-best");
-  var toast = $("toast");
-  var muteButton = $("mute");
-  var pauseButton = $("pause");
-  var screen = "title";
-  pauseClock();
-  var renderer;
-  var game;
-  try {
-    renderer = new Renderer();
-    game = new Game(renderer);
-  } catch (e) {
-    $("title").hidden = true;
-    $("no-webgl").hidden = false;
-    throw e;
+  function saveBest() {
+    var b = best[mode] || { level: 0, score: 0 };
+    b.level = Math.max(b.level, level);
+    b.score = Math.max(b.score, score);
+    best[mode] = b;
+    store.set('best', best);
   }
-  var best = Math.max(0, parseInt(load("best") || "0", 10) || 0);
-  game.maxLevel = best;
-  function updateHud() {
-    hudLevel.textContent = String(game.level + 1);
-    hudBest.textContent = String(best + 1);
-  }
-  var toastTimer = 0;
-  function showToast(text) {
-    toast.textContent = text;
-    toast.classList.remove("show");
-    void toast.offsetWidth;
-    toast.classList.add("show");
-    clearTimeout(toastTimer);
-    toastTimer = window.setTimeout(() => toast.classList.remove("show"), 1800);
-  }
-  game.onLevelChange = (level) => {
-    if (level > best) {
-      best = level;
-      save("best", String(best));
-    }
+
+  function setupLevel(lv, noSave) {
+    level = lv;
+    genMaze(lv, runSeed);
+    var s = cellCenter(startCell);
+    player.x = s.x; player.y = s.y; player.vx = 0; player.vy = 0; player.face = 0;
+    light = 100; shield = 0; mapTime = 0; invuln = 0; dashT = 0; dashCd = 0;
+    bullets = []; particles = []; floaters = []; levelTime = 0; lowWarned = false; shake = 0;
+    visited[startCell.y][startCell.x] = true;
+    updateCam(1);
+    if (!noSave) { saveRun(); saveBest(); }
     updateHud();
-    if (level > 0) {
-      showToast(`Level ${level + 1}`);
-    }
-  };
-  game.onLost = (reached) => {
-    $("lost-level").textContent = String(reached + 1);
-    $("lost-best").textContent = String(best + 1);
-    setScreen("lost");
-  };
-  updateHud();
-  var song = null;
-  var muted = load("muted") === "1";
-  function updateMuteButton() {
-    muteButton.classList.toggle("off", muted);
-    muteButton.setAttribute("aria-label", muted ? "Unmute music" : "Mute music");
-    muteButton.title = muted ? "Unmute music" : "Mute music";
   }
-  updateMuteButton();
-  function startMusic() {
-    if (song) {
-      song.resume();
+
+  function startRun(cont) {
+    var saved = runs[mode];
+    if (cont && saved) {
+      runSeed = saved.seed; score = saved.score; runTime = saved.time || 0;
+      setupLevel(saved.level);
+    } else {
+      runSeed = Math.floor(Math.random() * 1000000000) + 1;
+      score = 0; runTime = 0;
+      setupLevel(1);
+    }
+    $('start').classList.add('hidden');
+    $('play').classList.remove('hidden');
+    hidePanel();
+    state = 'playing';
+    banner('Maze ' + level + ' — find the checkered door!');
+    announce('Maze ' + level + '. Find the checkered door before the lantern fades. The striped start tile is safe.');
+    updateHud();
+  }
+
+  /* ---------- HUD / banner / panel ---------- */
+  function updateHud() {
+    $('stat-level').textContent = level;
+    $('stat-score').textContent = score;
+    $('stat-time').textContent = fmtTime(runTime);
+    var pct = Math.max(0, Math.round(light));
+    $('stat-light').textContent = pct + '%';
+    var fill = $('light-fill');
+    fill.style.width = pct + '%';
+    fill.className = pct <= 30 ? 'low' : '';
+    fill.id = 'light-fill';
+    $('btn-dash').className = dashCd > 0 ? 'cooling' : '';
+  }
+  function banner(text) {
+    var b = $('banner');
+    b.textContent = text;
+    b.classList.add('show');
+    bannerTimer = 1.6;
+  }
+  function announce(text) { $('live').textContent = text; }
+  function showPanel(eyebrow, name, text, primary, action) {
+    $('ov-title').textContent = eyebrow;
+    $('ov-name').textContent = name;
+    $('ov-text').textContent = text;
+    $('ov-primary').textContent = primary;
+    panelAction = action;
+    $('overlay').classList.remove('hidden');
+    $('ov-primary').focus();
+  }
+  function hidePanel() { $('overlay').classList.add('hidden'); }
+  function toMenu() {
+    state = 'menu';
+    hidePanel();
+    $('play').classList.add('hidden');
+    $('start').classList.remove('hidden');
+    refreshStart();
+  }
+  function refreshStart() {
+    document.querySelectorAll('[data-mode]').forEach(function (btn) {
+      var on = btn.getAttribute('data-mode') === mode;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    var b = best[mode], saved = runs[mode];
+    $('record').textContent = b && b.level > 0
+      ? M().label + ' best: maze ' + b.level + ' · ' + b.score + ' points'
+      : 'No ' + M().label + ' run yet — the dark is waiting.';
+    var cb = $('btn-continue');
+    if (saved && (saved.level > 1 || saved.score > 0)) {
+      cb.textContent = 'Continue · maze ' + saved.level;
+      cb.title = 'Continue the saved run: maze ' + saved.level + ', ' + saved.score + ' points';
+      cb.classList.remove('hidden');
+    } else cb.classList.add('hidden');
+  }
+
+  /* ---------- combat ---------- */
+  function addScore(n, x, y, label) {
+    var pts = Math.round(n * M().mult);
+    score += pts;
+    if (x !== undefined) floaters.push({ x: x, y: y, text: (label || '') + '+' + pts, t: 0 });
+    updateHud();
+  }
+  function burst(x, y, color, n, speed) {
+    if (reduced) n = Math.min(n, 6);
+    for (var i = 0; i < n; i++) {
+      var a = Math.random() * 6.283, s = speed * (0.3 + Math.random() * 0.7);
+      particles.push({ x: x, y: y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, t: 0, life: 0.45 + Math.random() * 0.4, color: color, r: 2 + Math.random() * 3 });
+    }
+  }
+  function onStartTile() {
+    return Math.floor(player.x / TILE) === startCell.x && Math.floor(player.y / TILE) === startCell.y;
+  }
+  function hurt(fromX, fromY) {
+    if (state !== 'playing' || invuln > 0 || onStartTile()) return;
+    if (shield > 0) {
+      shield = Math.max(0, shield - 2);
+      invuln = 0.8;
+      sfx('shieldHit');
+      burst(player.x, player.y, '#39c2d7', 12, 160);
+      floaters.push({ x: player.x, y: player.y - 26, text: 'Shield blocked it!', t: 0 });
+      announce('The shield blocked the hit.');
       return;
     }
-    try {
-      song = new Song(
-        channels,
-        tpb,
-        bpm,
-        bpb,
-        loopBars
-      );
-      song.setMuted(muted);
-      song.play();
-      song.resume();
-    } catch (e) {
-      song = null;
-    }
+    light -= M().hit;
+    invuln = 1.3;
+    shake = reduced ? 0 : 7;
+    var a = Math.atan2(player.y - fromY, player.x - fromX);
+    player.x += Math.cos(a) * 14; player.y += Math.sin(a) * 14;
+    if (collides(player.x, player.y, 14)) { player.x -= Math.cos(a) * 14; player.y -= Math.sin(a) * 14; }
+    sfx('hit');
+    burst(player.x, player.y, '#ffd166', 16, 200);
+    announce('Hit! Lantern light down to ' + Math.max(0, Math.round(light)) + ' percent.');
+    if (light <= 30 && !lowWarned && light > 0) { lowWarned = true; banner('The lantern is fading…'); }
+    updateHud();
+    if (light <= 0) lose();
   }
-  muteButton.addEventListener("click", () => {
-    muted = !muted;
-    save("muted", muted ? "1" : "0");
-    updateMuteButton();
-    if (song) {
-      song.setMuted(muted);
+  function explode(mine) {
+    mine.alive = false;
+    sfx('boom');
+    shake = Math.max(shake, reduced ? 0 : 9);
+    burst(mine.x, mine.y, '#ff7a66', 30, 300);
+    burst(mine.x, mine.y, '#ffd166', 18, 200);
+    var R = TILE * 1.45;
+    sentries.forEach(function (s) {
+      if (s.alive && dist(mine.x, mine.y, s.x, s.y) < R + 16) {
+        s.alive = false;
+        burst(s.x, s.y, '#e5484d', 24, 260);
+        addScore(75, s.x, s.y - 24, 'Sentry scrapped ');
+        announce('A mine explosion scrapped a sentry. Bonus points.');
+      }
+    });
+    mines.forEach(function (m2) {
+      if (m2 !== mine && m2.alive && m2.chain < 0 && dist(mine.x, mine.y, m2.x, m2.y) < R) m2.chain = 0.18;
+    });
+    if (dist(mine.x, mine.y, player.x, player.y) < R) hurt(mine.x, mine.y);
+  }
+  function lose() {
+    state = 'panel';
+    saveBest();
+    if (M().retrySame) saveRun();
+    else { delete runs[mode]; store.set('runs', runs); }
+    sfx('lost');
+    var b = best[mode] || { level: level, score: score };
+    showPanel(M().label + ' · maze ' + level, 'The light went out',
+      'Gerry is lost in the dark on maze ' + level + ' with ' + score + ' points. Best: maze ' + b.level + ', ' + b.score + ' points.' +
+      (M().retrySame ? ' Gentle mode lets him retry this same maze with a fresh lantern.' : ' He starts again from the first maze.'),
+      M().retrySame ? 'Retry maze ' + level : 'Start again', 'retry');
+    announce('The lantern went out on maze ' + level + '.');
+  }
+  function clearLevel() {
+    state = 'clear';
+    clearT = 1.5;
+    var timeBonus = Math.max(0, Math.round(150 - levelTime * 2));
+    var pts = 200 + Math.round(light) * 2 + timeBonus;
+    addScore(pts, player.x, player.y - 34, 'Home! ');
+    sfx('clear');
+    burst(player.x, player.y, '#ffd166', 36, 260);
+    banner('Maze ' + level + ' cleared!');
+    announce('Maze ' + level + ' cleared. The lantern is relit for maze ' + (level + 1) + '.');
+    saveBest();
+  }
+
+  /* ---------- update ---------- */
+  function updateCam(snap) {
+    var mw = cols * TILE, mh = rows * TILE;
+    var tx = mw <= W ? (mw - W) / 2 : clamp(player.x - W / 2, 0, mw - W);
+    var ty = mh <= H ? (mh - H) / 2 : clamp(player.y - H / 2, 0, mh - H);
+    if (snap) { cam.x = tx; cam.y = ty; }
+    else { cam.x += (tx - cam.x) * 0.16; cam.y += (ty - cam.y) * 0.16; }
+  }
+  function tryDash() {
+    if (state !== 'playing' || dashCd > 0) return;
+    var dx = 0, dy = 0;
+    if (keys.left) dx -= 1; if (keys.right) dx += 1;
+    if (keys.up) dy -= 1; if (keys.down) dy += 1;
+    if (!dx && !dy && pointer) { dx = pointer.x - player.x; dy = pointer.y - player.y; }
+    if (!dx && !dy) { dx = Math.cos(player.face); dy = Math.sin(player.face); }
+    var len = Math.sqrt(dx * dx + dy * dy) || 1;
+    dashDir = { x: dx / len, y: dy / len };
+    dashT = 0.18; dashCd = 1.4;
+    sfx('dash');
+    updateHud();
+  }
+  function step(dt) {
+    elapsed += dt;
+    if (bannerTimer > 0) { bannerTimer -= dt; if (bannerTimer <= 0) $('banner').classList.remove('show'); }
+    particles = particles.filter(function (p) { p.t += dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.92; p.vy *= 0.92; return p.t < p.life; });
+    floaters = floaters.filter(function (f) { f.t += dt; f.y -= 34 * dt; return f.t < 1.25; });
+    if (state === 'clear') {
+      clearT -= dt;
+      if (clearT <= 0) {
+        setupLevel(level + 1);
+        state = 'playing';
+        banner('Maze ' + level + ' — bigger and darker…');
+      }
+      return;
     }
-    muteButton.blur();
-  });
-  function setScreen(next) {
-    screen = next;
-    for (const id of ["title", "paused", "lost"]) {
-      $(id).hidden = id !== next;
+    if (state !== 'playing') return;
+    runTime += dt; levelTime += dt;
+    if (shield > 0) shield -= dt;
+    if (mapTime > 0) mapTime -= dt;
+    if (invuln > 0) invuln -= dt;
+    if (dashCd > 0) { dashCd -= dt; if (dashCd <= 0) updateHud(); }
+    if (shake > 0) shake = Math.max(0, shake - dt * 26);
+
+    /* movement */
+    var dx = 0, dy = 0;
+    if (keys.left) dx -= 1; if (keys.right) dx += 1;
+    if (keys.up) dy -= 1; if (keys.down) dy += 1;
+    var speed = 182;
+    if (dx || dy) {
+      var len = Math.sqrt(dx * dx + dy * dy); dx /= len; dy /= len;
+    } else if (pointer) {
+      var pd = dist(player.x, player.y, pointer.x, pointer.y);
+      if (pd > 12) { dx = (pointer.x - player.x) / pd; dy = (pointer.y - player.y) / pd; speed = clamp(pd * 2.4, 90, 205); }
     }
-    document.body.classList.toggle("playing", next === "playing");
-    game.releaseInput();
-    if (next === "playing") {
-      resumeClock();
-      startMusic();
-    } else {
-      pauseClock();
-      if (song) {
-        song.suspend();
+    player.moving = !!(dx || dy) || dashT > 0;
+    if (dx || dy) player.face = Math.atan2(dy, dx);
+    if (dashT > 0) {
+      dashT -= dt;
+      dx = dashDir.x; dy = dashDir.y; speed = 405;
+      player.face = Math.atan2(dy, dx);
+      if (!reduced) particles.push({ x: player.x, y: player.y, vx: 0, vy: 0, t: 0, life: 0.3, color: '#39c2d7', r: 7 });
+    }
+    var nx = player.x + dx * speed * dt;
+    if (!collides(nx, player.y, 14)) player.x = nx;
+    var ny = player.y + dy * speed * dt;
+    if (!collides(player.x, ny, 14)) player.y = ny;
+    var pcx = Math.floor(player.x / TILE), pcy = Math.floor(player.y / TILE);
+    if (pcx >= 0 && pcy >= 0 && pcx < cols && pcy < rows) visited[pcy][pcx] = true;
+    updateCam(0);
+
+    /* exit */
+    var ec = cellCenter(exitCell);
+    if (dist(player.x, player.y, ec.x, ec.y) < 27) { clearLevel(); return; }
+
+    /* pickups */
+    pickups.forEach(function (p) {
+      if (p.taken || dist(player.x, player.y, p.x, p.y) > 30) return;
+      p.taken = true;
+      burst(p.x, p.y, '#ffd166', 14, 170);
+      if (p.kind === 'shield') { shield = 10; sfx('pickup'); floaters.push({ x: p.x, y: p.y - 24, text: 'Shield 10s!', t: 0 }); announce('Shield picked up: ten seconds of protection.'); addScore(25); }
+      else if (p.kind === 'map') { mapTime = 6; sfx('pickup'); floaters.push({ x: p.x, y: p.y - 24, text: 'Map revealed!', t: 0 }); announce('Map picked up: the maze and the way home are revealed for six seconds.'); addScore(25); }
+      else if (p.kind === 'oil') { light = Math.min(100, light + 28); lowWarned = light <= 30; sfx('pickup'); floaters.push({ x: p.x, y: p.y - 24, text: 'Lantern +28%', t: 0 }); announce('Lantern oil: light back to ' + Math.round(light) + ' percent.'); addScore(25); }
+      else { sfx('star'); addScore(50, p.x, p.y - 24, 'Star '); announce('Star collected.'); }
+      updateHud();
+    });
+
+    var safe = onStartTile();
+    /* sentries */
+    sentries.forEach(function (s) {
+      if (!s.alive) return;
+      var d = dist(s.x, s.y, player.x, player.y);
+      var sees = !safe && d < TILE * 5.4 && los(s.x, s.y, player.x, player.y);
+      if (sees) s.angle = Math.atan2(player.y - s.y, player.x - s.x);
+      if (s.state === 'idle') {
+        s.t -= dt;
+        if (sees && s.t <= 0) { s.state = 'aim'; s.t = 0.48; sfx('aim'); }
+      } else if (s.state === 'aim') {
+        s.t -= dt;
+        if (!sees) { s.state = 'idle'; s.t = 0.25; }
+        else if (s.t <= 0) { s.state = 'burst'; s.burst = 3; s.t = 0; }
+      } else if (s.state === 'burst') {
+        s.t -= dt;
+        if (s.t <= 0 && s.burst > 0) {
+          s.burst--; s.t = 0.17;
+          var a = Math.atan2(player.y - s.y, player.x - s.x) + (Math.random() - 0.5) * 0.05;
+          bullets.push({ x: s.x + Math.cos(a) * 22, y: s.y + Math.sin(a) * 22, vx: Math.cos(a) * M().bullet, vy: Math.sin(a) * M().bullet });
+          sfx('shoot');
+          if (s.burst === 0) { s.state = 'idle'; s.t = M().sentryCd; }
+        }
+      }
+    });
+    /* bullets */
+    bullets = bullets.filter(function (b) {
+      b.x += b.vx * dt; b.y += b.vy * dt;
+      if (isWall(Math.floor(b.x / TILE), Math.floor(b.y / TILE))) { burst(b.x, b.y, '#ff7a66', 4, 90); return false; }
+      if (dist(b.x, b.y, player.x, player.y) < 17) { hurt(b.x - b.vx * 0.05, b.y - b.vy * 0.05); return false; }
+      return true;
+    });
+    /* mines */
+    mines.forEach(function (m) {
+      if (!m.alive) return;
+      if (m.chain >= 0) { m.chain -= dt; if (m.chain < 0) explode(m); return; }
+      var d = dist(m.x, m.y, player.x, player.y);
+      if (!m.awake && !safe && d < TILE * 4.6 && los(m.x, m.y, player.x, player.y)) {
+        m.awake = true; m.repath = 0;
+        floaters.push({ x: m.x, y: m.y - 24, text: '!', t: 0 });
+      }
+      if (!m.awake) return;
+      if (m.fuse >= 0) {
+        var before = Math.ceil(m.fuse * 4);
+        m.fuse -= dt;
+        if (Math.ceil(m.fuse * 4) !== before && m.fuse > 0) sfx('beep');
+        if (m.fuse < 0) explode(m);
+        return;
+      }
+      if (d < TILE * 0.95) { m.fuse = 0.72; sfx('beep'); return; }
+      m.repath -= dt;
+      if (m.repath <= 0) {
+        m.repath = 0.32;
+        var from = { x: Math.floor(m.x / TILE), y: Math.floor(m.y / TILE) };
+        var to = { x: pcx, y: pcy };
+        var res = bfs(from);
+        m.path = res.d[to.y][to.x] >= 0 ? pathTo(res.parent, to).slice(1) : [];
+      }
+      var target = m.path.length ? cellCenter(m.path[0]) : { x: player.x, y: player.y };
+      if (m.path.length && dist(m.x, m.y, target.x, target.y) < 6) { m.path.shift(); target = m.path.length ? cellCenter(m.path[0]) : { x: player.x, y: player.y }; }
+      var td = dist(m.x, m.y, target.x, target.y) || 1;
+      var ms = (M().mineSpeed + Math.min(level, 8) * 3) * dt;
+      m.x += (target.x - m.x) / td * ms;
+      m.y += (target.y - m.y) / td * ms;
+    });
+    if (Math.floor(runTime * 2) !== Math.floor((runTime - dt) * 2)) updateHud();
+  }
+
+  /* ---------- drawing ---------- */
+  function hash(x, y) { var n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return n - Math.floor(n); }
+  function starPath(x, y, r, rot) {
+    ctx.beginPath();
+    for (var i = 0; i < 10; i++) {
+      var rr = i % 2 ? r * 0.45 : r, a = rot + i * Math.PI / 5 - Math.PI / 2;
+      var px = x + Math.cos(a) * rr, py = y + Math.sin(a) * rr;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  }
+  function draw() {
+    var lightTheme = theme() === 'light';
+    var pal = lightTheme
+      ? { bg: '#aebedd', floor: '#d7e0f2', floor2: '#cbd7ee', seen: '#fff0cf', wall: '#7d92bd', wallTop: '#9db1d4', dark: 'rgba(24,32,72,' }
+      : { bg: '#0b0f26', floor: '#1a2044', floor2: '#171d3d', seen: '#2c3468', wall: '#39406e', wallTop: '#4a5390', dark: 'rgba(3,5,18,' };
+    ctx.fillStyle = pal.bg;
+    ctx.fillRect(0, 0, W, H);
+    if (!cols) return;
+    var shx = shake ? (Math.random() - 0.5) * shake : 0;
+    var shy = shake ? (Math.random() - 0.5) * shake : 0;
+    ctx.save();
+    ctx.translate(-cam.x + shx, -cam.y + shy);
+    var x0 = Math.max(0, Math.floor(cam.x / TILE)), x1 = Math.min(cols - 1, Math.ceil((cam.x + W) / TILE));
+    var y0 = Math.max(0, Math.floor(cam.y / TILE)), y1 = Math.min(rows - 1, Math.ceil((cam.y + H) / TILE));
+    var x, y;
+    for (y = y0; y <= y1; y++) for (x = x0; x <= x1; x++) {
+      var px = x * TILE, py = y * TILE;
+      if (grid[y][x] === 1) {
+        ctx.fillStyle = pal.wall;
+        ctx.fillRect(px, py, TILE, TILE);
+        ctx.fillStyle = pal.wallTop;
+        ctx.fillRect(px + 3, py + 3, TILE - 6, 9);
+        ctx.fillStyle = 'rgba(0,0,0,.18)';
+        if (hash(x, y) > 0.5) ctx.fillRect(px + 8, py + 26, 14, 4);
+        else ctx.fillRect(px + 26, py + 32, 12, 4);
+      } else {
+        ctx.fillStyle = visited[y][x] ? pal.seen : ((x + y) % 2 ? pal.floor : pal.floor2);
+        ctx.fillRect(px, py, TILE, TILE);
+        ctx.fillStyle = lightTheme ? 'rgba(60,80,140,.25)' : 'rgba(160,175,255,.16)';
+        if (hash(x * 3, y * 7) > 0.62) { ctx.beginPath(); ctx.arc(px + 10 + hash(x, y) * 28, py + 10 + hash(y, x) * 28, 2, 0, 6.283); ctx.fill(); }
       }
     }
+    /* start tile: striped safe zone */
+    var sc = cellCenter(startCell);
+    ctx.save();
+    ctx.beginPath(); ctx.rect(sc.x - 22, sc.y - 22, 44, 44); ctx.clip();
+    for (var i = -3; i < 4; i++) {
+      ctx.fillStyle = i % 2 ? '#2e9f8a' : '#f4f0e6';
+      ctx.save(); ctx.translate(sc.x + i * 13, sc.y); ctx.rotate(0.7); ctx.fillRect(-6, -34, 12, 68); ctx.restore();
+    }
+    ctx.restore();
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.5; ctx.strokeRect(sc.x - 22, sc.y - 22, 44, 44);
+    /* exit: checkered door with a little roof */
+    var ec = cellCenter(exitCell);
+    var pulse = reduced ? 0 : Math.sin(elapsed * 3) * 2;
+    ctx.fillStyle = '#8a5a33';
+    ctx.beginPath(); ctx.moveTo(ec.x - 26, ec.y - 16); ctx.lineTo(ec.x, ec.y - 34 - pulse); ctx.lineTo(ec.x + 26, ec.y - 16); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = '#ffd166'; ctx.lineWidth = 3; ctx.stroke();
+    for (var r = 0; r < 4; r++) for (var c = 0; c < 4; c++) {
+      ctx.fillStyle = (r + c) % 2 ? '#10142e' : '#f4f0e6';
+      ctx.fillRect(ec.x - 18 + c * 9, ec.y - 14 + r * 9, 9, 9);
+    }
+    ctx.strokeStyle = '#ffd166'; ctx.lineWidth = 3; ctx.strokeRect(ec.x - 18, ec.y - 14, 36, 36);
+    /* pickups */
+    pickups.forEach(function (p) {
+      if (p.taken) return;
+      var bob = reduced ? 0 : Math.sin(elapsed * 2.6 + p.phase) * 3;
+      var py2 = p.y + bob;
+      ctx.save(); ctx.translate(p.x, py2);
+      if (p.kind === 'shield') {
+        ctx.strokeStyle = '#39c2d7'; ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.arc(0, 0, 13, 0, 6.283); ctx.stroke();
+        ctx.fillStyle = '#39c2d7'; ctx.beginPath(); ctx.arc(0, 0, 5, 0, 6.283); ctx.fill();
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
+        [[0, -19], [0, 19], [-19, 0], [19, 0]].forEach(function (d) { ctx.beginPath(); ctx.moveTo(d[0] * 0.75, d[1] * 0.75); ctx.lineTo(d[0], d[1]); ctx.stroke(); });
+      } else if (p.kind === 'map') {
+        ctx.rotate(0.785);
+        ctx.fillStyle = '#f4e3c2'; ctx.fillRect(-13, -13, 26, 26);
+        ctx.strokeStyle = '#8a5a33'; ctx.lineWidth = 2.5; ctx.strokeRect(-13, -13, 26, 26);
+        ctx.rotate(-0.785);
+        ctx.strokeStyle = '#e5484d'; ctx.lineWidth = 2.4; ctx.setLineDash([3, 3]);
+        ctx.beginPath(); ctx.moveTo(-8, 8); ctx.lineTo(-2, -2); ctx.lineTo(5, 3); ctx.lineTo(9, -8); ctx.stroke(); ctx.setLineDash([]);
+        starPath(10, -10, 6, 0); ctx.fillStyle = '#ffd166'; ctx.fill();
+      } else if (p.kind === 'oil') {
+        ctx.fillStyle = '#b07a3f';
+        ctx.beginPath(); ctx.moveTo(-6, -12); ctx.lineTo(6, -12); ctx.lineTo(11, 4); ctx.quadraticCurveTo(11, 15, 0, 15); ctx.quadraticCurveTo(-11, 15, -11, 4); ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
+        ctx.fillStyle = '#ffd166';
+        ctx.beginPath(); ctx.moveTo(0, -6); ctx.quadraticCurveTo(7, 3, 0, 9); ctx.quadraticCurveTo(-7, 3, 0, -6); ctx.fill();
+      } else {
+        starPath(0, 0, 15, reduced ? 0 : elapsed * 0.8);
+        ctx.fillStyle = '#ffd166'; ctx.fill();
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.2; ctx.stroke();
+      }
+      ctx.restore();
+    });
+    /* sentries */
+    sentries.forEach(function (s) {
+      if (!s.alive) return;
+      if (s.state === 'aim') {
+        ctx.strokeStyle = 'rgba(255,122,102,.85)'; ctx.lineWidth = 2.4; ctx.setLineDash([7, 6]);
+        ctx.beginPath(); ctx.moveTo(s.x, s.y); ctx.lineTo(player.x, player.y); ctx.stroke(); ctx.setLineDash([]);
+      }
+      ctx.save(); ctx.translate(s.x, s.y);
+      ctx.fillStyle = 'rgba(0,0,0,.3)'; ctx.beginPath(); ctx.ellipse(0, 17, 17, 6, 0, 0, 6.283); ctx.fill();
+      ctx.fillStyle = s.state === 'idle' && s.t > 0.4 ? '#b23a40' : '#e5484d';
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(-18, -18, 36, 36, 7); else ctx.rect(-18, -18, 36, 36);
+      ctx.fill();
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.stroke();
+      ctx.save(); ctx.rotate(s.angle);
+      ctx.fillStyle = '#10142e'; ctx.fillRect(12, -4, 15, 8);
+      ctx.restore();
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.moveTo(0, -11); ctx.lineTo(10, 7); ctx.lineTo(-10, 7); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#10142e'; ctx.beginPath(); ctx.arc(0, 1, 4, 0, 6.283); ctx.fill();
+      if (s.state === 'aim') {
+        ctx.fillStyle = '#ffd166'; ctx.font = '900 22px system-ui, sans-serif'; ctx.textAlign = 'center';
+        ctx.fillText('!', 0, -26);
+      }
+      ctx.restore();
+    });
+    /* mines */
+    mines.forEach(function (m) {
+      if (!m.alive) return;
+      ctx.save(); ctx.translate(m.x, m.y);
+      ctx.fillStyle = 'rgba(0,0,0,.3)'; ctx.beginPath(); ctx.ellipse(0, 15, 15, 5, 0, 0, 6.283); ctx.fill();
+      var blink = m.fuse >= 0 && Math.floor(elapsed * 10) % 2 === 0;
+      ctx.fillStyle = blink ? '#f4f0e6' : '#3a6fd8';
+      ctx.beginPath();
+      for (var k = 0; k < 16; k++) {
+        var rr = k % 2 ? 12 : 19, a = k * Math.PI / 8 + (m.awake && !reduced ? elapsed * 1.6 : 0);
+        var vx = Math.cos(a) * rr, vy = Math.sin(a) * rr;
+        if (k === 0) ctx.moveTo(vx, vy); else ctx.lineTo(vx, vy);
+      }
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.4; ctx.stroke();
+      ctx.strokeStyle = blink ? '#e5484d' : '#fff'; ctx.lineWidth = 4; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(-7, -7); ctx.lineTo(7, 7); ctx.moveTo(7, -7); ctx.lineTo(-7, 7); ctx.stroke();
+      if (m.fuse >= 0) {
+        ctx.strokeStyle = '#ff7a66'; ctx.lineWidth = 3.4;
+        ctx.beginPath(); ctx.arc(0, 0, 26, -Math.PI / 2, -Math.PI / 2 + 6.283 * clamp(m.fuse / 0.72, 0, 1)); ctx.stroke();
+      }
+      ctx.restore();
+    });
+    /* bullets */
+    bullets.forEach(function (b) {
+      ctx.strokeStyle = 'rgba(255,122,102,.55)'; ctx.lineWidth = 4; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(b.x - b.vx * 0.045, b.y - b.vy * 0.045); ctx.lineTo(b.x, b.y); ctx.stroke();
+      ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(b.x, b.y, 4.6, 0, 6.283); ctx.fill();
+      ctx.strokeStyle = '#e5484d'; ctx.lineWidth = 2; ctx.stroke();
+    });
+    /* particles + floaters (under darkness: they belong to the lit world) */
+    particles.forEach(function (p) {
+      ctx.globalAlpha = 1 - p.t / p.life;
+      ctx.fillStyle = p.color;
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 6.283); ctx.fill();
+    });
+    ctx.globalAlpha = 1;
+    /* Gerry */
+    var blinkOff = invuln > 0 && state === 'playing' && Math.floor(elapsed * 12) % 2 === 0;
+    ctx.save(); ctx.translate(player.x, player.y);
+    ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.beginPath(); ctx.ellipse(0, 15, 15, 6, 0, 0, 6.283); ctx.fill();
+    if (!blinkOff) {
+      var wag = player.moving && !reduced ? Math.sin(elapsed * 14) * 0.16 : 0;
+      ctx.save(); ctx.rotate(player.face + Math.PI + wag);
+      ctx.fillStyle = '#ff7a66';
+      ctx.beginPath(); ctx.moveTo(6, -5); ctx.lineTo(30, 3); ctx.lineTo(7, 8); ctx.closePath(); ctx.fill();
+      ctx.restore();
+      ctx.fillStyle = '#2e9f8a';
+      ctx.beginPath(); ctx.arc(0, 0, 16, 0, 6.283); ctx.fill();
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.stroke();
+      ctx.fillStyle = '#ffd166'; ctx.beginPath(); ctx.arc(-6, 7, 3.4, 0, 6.283); ctx.fill();
+      var ex = Math.cos(player.face) * 5, ey = Math.sin(player.face) * 5;
+      ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(ex + 3, ey - 4, 6, 0, 6.283); ctx.fill();
+      ctx.fillStyle = '#10142e'; ctx.beginPath(); ctx.arc(ex + 5, ey - 4, 3, 0, 6.283); ctx.fill();
+      /* star lantern held toward facing */
+      var lx = Math.cos(player.face) * 24, ly = Math.sin(player.face) * 24 + 6;
+      ctx.strokeStyle = '#8a5a33'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(Math.cos(player.face) * 12, Math.sin(player.face) * 12 + 4); ctx.lineTo(lx, ly); ctx.stroke();
+      starPath(lx, ly, 10, reduced ? 0 : elapsed * 1.4);
+      ctx.fillStyle = '#ffd166'; ctx.fill();
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.8; ctx.stroke();
+    }
+    if (shield > 0) {
+      ctx.strokeStyle = 'rgba(57,194,215,.9)'; ctx.lineWidth = 3.4; ctx.setLineDash([9, 7]);
+      ctx.lineDashOffset = reduced ? 0 : -elapsed * 30;
+      ctx.beginPath(); ctx.arc(0, 0, 27, 0, 6.283); ctx.stroke(); ctx.setLineDash([]);
+    }
+    ctx.restore();
+    ctx.restore();
+
+    /* warm glow + darkness */
+    var sx = player.x - cam.x + shx, sy = player.y - cam.y + shy;
+    var flick = reduced ? 0 : Math.sin(elapsed * 11) * 4 + Math.sin(elapsed * 23 + 1.7) * 3;
+    var radius = Math.max(46, (86 + light * 2.25) * M().lightMul + flick);
+    var glow = ctx.createRadialGradient(sx, sy, 0, sx, sy, radius);
+    glow.addColorStop(0, 'rgba(255,209,102,.20)');
+    glow.addColorStop(1, 'rgba(255,209,102,0)');
+    ctx.fillStyle = glow; ctx.fillRect(0, 0, W, H);
+    var alpha = mapTime > 0 ? 0.52 : (lightTheme ? 0.9 : 0.965);
+    var dark = ctx.createRadialGradient(sx, sy, radius * 0.34, sx, sy, radius);
+    dark.addColorStop(0, pal.dark + '0)');
+    dark.addColorStop(0.72, pal.dark + (alpha * 0.55) + ')');
+    dark.addColorStop(1, pal.dark + alpha + ')');
+    ctx.fillStyle = dark; ctx.fillRect(0, 0, W, H);
+
+    /* map reveal: dotted way home + exit beacon, drawn through the dark */
+    if (mapTime > 0 && state !== 'menu') {
+      var from = { x: Math.floor(player.x / TILE), y: Math.floor(player.y / TILE) };
+      var res = bfs(from);
+      if (res.d[exitCell.y][exitCell.x] >= 0) {
+        var path = pathTo(res.parent, exitCell);
+        ctx.fillStyle = '#ffd166';
+        path.forEach(function (c, idx) {
+          if (idx === 0) return;
+          var cc = cellCenter(c);
+          ctx.beginPath(); ctx.arc(cc.x - cam.x, cc.y - cam.y, 5, 0, 6.283); ctx.fill();
+          ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.6; ctx.stroke();
+        });
+      }
+      var exx = ec.x - cam.x, eyy = ec.y - cam.y;
+      ctx.strokeStyle = '#ffd166'; ctx.lineWidth = 3.4;
+      ctx.beginPath(); ctx.arc(exx, eyy, 30 + (reduced ? 0 : Math.sin(elapsed * 5) * 4), 0, 6.283); ctx.stroke();
+      starPath(exx, eyy - 44, 13, 0); ctx.fillStyle = '#ffd166'; ctx.fill();
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
+    }
+    /* shield / map timers, labelled */
+    ctx.font = '800 15px system-ui, sans-serif'; ctx.textAlign = 'left';
+    var ty = 26;
+    if (shield > 0) { ctx.fillStyle = '#39c2d7'; ctx.fillText('◯ Shield ' + shield.toFixed(0) + 's', 16, ty); ty += 22; }
+    if (mapTime > 0) { ctx.fillStyle = '#ffd166'; ctx.fillText('◆ Map ' + mapTime.toFixed(0) + 's', 16, ty); }
+    /* floaters above darkness so feedback is readable */
+    ctx.font = '900 19px system-ui, sans-serif'; ctx.textAlign = 'center';
+    floaters.forEach(function (f) {
+      ctx.globalAlpha = 1 - f.t / 1.25;
+      ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(10,14,40,.85)';
+      var fx = f.x - cam.x, fy = f.y - cam.y;
+      ctx.strokeText(f.text, fx, fy);
+      ctx.fillStyle = '#fff'; ctx.fillText(f.text, fx, fy);
+    });
+    ctx.globalAlpha = 1;
   }
-  function play() {
-    if (screen === "lost") {
+
+  /* ---------- main loop (fixed step) ---------- */
+  var last = 0, acc = 0;
+  function frame(ts) {
+    requestAnimationFrame(frame);
+    if (!last) last = ts;
+    var dt = Math.min(0.1, (ts - last) / 1000);
+    last = ts;
+    if (state === 'playing' || state === 'clear') {
+      acc += dt;
+      var h = 1 / 120, guard = 0;
+      while (acc >= h && guard < 16) { step(h); acc -= h; guard++; }
+      if (guard >= 16) acc = 0;
+    } else {
+      elapsed += dt;
+      if (bannerTimer > 0) { bannerTimer -= dt; if (bannerTimer <= 0) $('banner').classList.remove('show'); }
+    }
+    draw();
+  }
+
+  /* ---------- input ---------- */
+  var KEYMAP = {
+    ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right',
+    ArrowUp: 'up', KeyW: 'up', ArrowDown: 'down', KeyS: 'down'
+  };
+  function pauseGame() {
+    if (state !== 'playing') return;
+    state = 'paused';
+    showPanel('Paused', 'Maze ' + level, 'Lantern at ' + Math.round(light) + '%, score ' + score + '. The dark waits for no one — well, except now.', 'Resume', 'resume');
+  }
+  document.addEventListener('keydown', function (e) {
+    if (KEYMAP[e.code]) { keys[KEYMAP[e.code]] = true; e.preventDefault(); }
+    else if (e.code === 'Space' || e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+      if (state === 'playing') { tryDash(); e.preventDefault(); }
+    } else if (e.code === 'Escape' || e.code === 'KeyP') {
+      if (state === 'playing') pauseGame();
+      else if (state === 'paused') { hidePanel(); state = 'playing'; }
+    } else if (e.code === 'KeyM') toggleMute();
+    else if (e.code === 'Enter' && state === 'menu') startRun(false);
+  });
+  document.addEventListener('keyup', function (e) {
+    if (KEYMAP[e.code]) keys[KEYMAP[e.code]] = false;
+  });
+  function pointerWorld(e) {
+    var rect = canvas.getBoundingClientRect();
+    return {
+      x: (e.clientX - rect.left) / rect.width * W + cam.x,
+      y: (e.clientY - rect.top) / rect.height * H + cam.y
+    };
+  }
+  var stage = $('stage');
+  stage.addEventListener('pointerdown', function (e) {
+    if (e.target === $('btn-dash')) return;
+    pointer = pointerWorld(e);
+    stage.setPointerCapture && e.pointerId !== undefined && stage.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  });
+  stage.addEventListener('pointermove', function (e) { if (pointer) pointer = pointerWorld(e); });
+  ['pointerup', 'pointercancel'].forEach(function (ev) {
+    stage.addEventListener(ev, function () { pointer = null; });
+  });
+  $('btn-dash').addEventListener('pointerdown', function (e) { e.preventDefault(); e.stopPropagation(); tryDash(); });
+  document.addEventListener('visibilitychange', function () { if (document.hidden) pauseGame(); });
+
+  function toggleMute() {
+    muted = !muted;
+    store.set('muted', muted);
+    var b = $('btn-sound');
+    b.setAttribute('aria-pressed', muted ? 'false' : 'true');
+    b.setAttribute('aria-label', muted ? 'Sound off' : 'Sound on');
+    if (!muted) sfx('click');
+  }
+  $('btn-sound').addEventListener('click', toggleMute);
+  $('btn-pause').addEventListener('click', function () {
+    if (state === 'playing') pauseGame();
+    else if (state === 'paused') { hidePanel(); state = 'playing'; }
+  });
+  document.querySelectorAll('[data-mode]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      mode = btn.getAttribute('data-mode');
+      store.set('mode', mode);
+      sfx('click');
+      refreshStart();
+    });
+  });
+  $('btn-play').addEventListener('click', function () { audio(); sfx('click'); startRun(false); });
+  $('btn-continue').addEventListener('click', function () { audio(); sfx('click'); startRun(true); });
+  $('ov-primary').addEventListener('click', function () {
+    sfx('click');
+    if (panelAction === 'resume') { hidePanel(); state = 'playing'; }
+    else if (panelAction === 'retry') {
+      hidePanel();
+      if (M().retrySame) { setupLevel(level); state = 'playing'; banner('Maze ' + level + ' — fresh lantern!'); }
+      else { score = 0; runTime = 0; runSeed = Math.floor(Math.random() * 1000000000) + 1; setupLevel(1); state = 'playing'; banner('Maze 1 — find the checkered door!'); }
       updateHud();
     }
-    setScreen("playing");
-  }
-  $("play-button").addEventListener("click", play);
-  $("resume-button").addEventListener("click", play);
-  $("retry-button").addEventListener("click", play);
-  pauseButton.addEventListener("click", () => {
-    if (screen === "playing") {
-      setScreen("paused");
-    } else if (screen === "paused") {
-      play();
-    }
-    pauseButton.blur();
   });
-  addEventListener("keydown", (evt) => {
-    if (evt.repeat) {
-      return;
-    }
-    if (screen === "playing") {
-      if (evt.key === "Escape" || evt.key === "p" || evt.key === "P") {
-        setScreen("paused");
+  $('ov-secondary').addEventListener('click', function () { sfx('click'); toMenu(); });
+
+  /* ---------- arrange / debug API (screenshots + headless tests) ---------- */
+  function arrange(kind) {
+    runSeed = 424242; score = kind === 'lost' ? 1230 : 640; runTime = 95;
+    $('start').classList.add('hidden');
+    $('play').classList.remove('hidden');
+    hidePanel();
+    setupLevel(kind === 'lost' ? 4 : 3);
+    state = 'playing';
+    bannerTimer = 0; $('banner').classList.remove('show');
+    // stand Gerry in sight of a sentry, mid-maze so the light circle frames both
+    var s = null, bestCell = null, bestScore = 1e9;
+    sentries.forEach(function (cand) {
+      for (var y = 2; y < rows - 2; y++) for (var x = 2; x < cols - 2; x++) {
+        if (grid[y][x] !== 0 || (x === startCell.x && y === startCell.y)) continue;
+        var c = cellCenter({ x: x, y: y });
+        var d = dist(c.x, c.y, cand.x, cand.y);
+        if (d < TILE * 2.8 || d > TILE * 4.0) continue;
+        if (!los(c.x, c.y, cand.x, cand.y)) continue;
+        var centrality = Math.abs(x - cols / 2) + Math.abs(y - rows / 2);
+        var sc2 = Math.abs(d - TILE * 3.4) + centrality * 14;
+        if (sc2 < bestScore) { bestScore = sc2; bestCell = c; s = cand; }
       }
-    } else if (evt.key === "Enter" || evt.key === " ") {
-      evt.preventDefault();
-      play();
+    });
+    if (s && bestCell) {
+      player.x = bestCell.x; player.y = bestCell.y;
+      player.face = Math.atan2(s.y - player.y, s.x - player.x);
+      s.state = 'aim'; s.t = 10; s.angle = Math.atan2(player.y - s.y, player.x - s.x);
+      if (mines[0]) {
+        var placed = false;
+        for (var yy = 1; yy < rows - 1 && !placed; yy++) for (var xx = 1; xx < cols - 1 && !placed; xx++) {
+          if (grid[yy][xx] !== 0) continue;
+          var cc = cellCenter({ x: xx, y: yy });
+          var dd = dist(cc.x, cc.y, player.x, player.y);
+          if (dd > TILE * 2.0 && dd < TILE * 2.9 && los(cc.x, cc.y, player.x, player.y)) {
+            mines[0].x = cc.x; mines[0].y = cc.y; mines[0].awake = false; placed = true;
+          }
+        }
+      }
     }
-  });
-  document.addEventListener("visibilitychange", () => {
-    if (document.hidden && screen === "playing") {
-      setScreen("paused");
+    light = 78; shield = 7; invuln = 30;
+    visited[Math.floor(player.y / TILE)][Math.floor(player.x / TILE)] = true;
+    updateCam(1);
+    if (kind === 'map') { mapTime = 30; light = 88; shield = 0; }
+    if (kind === 'lowlight') { light = 10; invuln = 0; shield = 0; if (s) { s.state = 'idle'; s.t = 0; } }
+    if (kind === 'mineboom' && s && mines[0]) {
+      mines[0].x = s.x + TILE * 0.8; mines[0].y = s.y;
+      mines[0].awake = true; mines[0].fuse = 0.12;
+      invuln = 0; shield = 0;
     }
-  });
-  var resize = () => renderer.resize();
-  addEventListener("resize", resize);
-  addEventListener("orientationchange", resize);
-  if ("ResizeObserver" in window) {
-    new ResizeObserver(resize).observe(renderer.canvas);
+    if (kind === 'pickup') {
+      // shield pickup one tile east of a floor cell Gerry stands on
+      outer:
+      for (var py = 1; py < rows - 1; py++) for (var px = 1; px < cols - 2; px++) {
+        if (grid[py][px] === 0 && grid[py][px + 1] === 0 && grid[py][px + 2] === 0) {
+          var pc = cellCenter({ x: px, y: py });
+          player.x = pc.x; player.y = pc.y; player.face = 0;
+          pickups = [{ kind: 'shield', x: pc.x + TILE, y: pc.y, taken: false, phase: 0 }];
+          sentries = []; mines = [];
+          break outer;
+        }
+      }
+      light = 90; shield = 0; invuln = 0;
+      updateCam(1);
+    }
+    if (kind === 'lost') { light = 0; lose(); }
+    updateHud();
+    draw();
   }
-  function render() {
-    const gl2 = renderer.gl;
-    gl2.clear(gl2.COLOR_BUFFER_BIT);
-    game.draw();
-    requestAnimationFrame(render);
-  }
-  render();
-  window.gerry = { game, setScreen, pauseClock, resumeClock, now };
+  window.GetGerryHome = {
+    arrange: arrange,
+    state: function () {
+      return {
+        state: state, mode: mode, level: level, score: score,
+        light: Math.round(light), shield: Math.round(shield * 10) / 10,
+        mapTime: Math.round(mapTime * 10) / 10, dashCd: Math.round(dashCd * 100) / 100,
+        player: { x: Math.round(player.x), y: Math.round(player.y) },
+        exit: cellCenter(exitCell), start: cellCenter(startCell),
+        cols: cols, rows: rows,
+        grid: grid.map(function (row) { return row.join(''); }),
+        sentriesAlive: sentries.filter(function (s) { return s.alive; }).length,
+        minesAlive: mines.filter(function (m) { return m.alive; }).length,
+        pickupsLeft: pickups.filter(function (p) { return !p.taken; }).length,
+        best: best[mode] || null
+      };
+    }
+  };
+
+  /* ---------- boot: a quiet maze behind the start screen ---------- */
+  runSeed = 424242;
+  setupLevel(3, true);
+  state = 'menu';
+  var s0 = sentries[0];
+  if (s0) { player.x = s0.x - TILE * 3; player.y = s0.y; if (collides(player.x, player.y, 14)) { var sc3 = cellCenter(startCell); player.x = sc3.x; player.y = sc3.y; } }
+  light = 82;
+  updateCam(1);
+  if (muted) { $('btn-sound').setAttribute('aria-pressed', 'false'); $('btn-sound').setAttribute('aria-label', 'Sound off'); }
+  refreshStart();
+  updateHud();
+  requestAnimationFrame(frame);
 })();
