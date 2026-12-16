@@ -13,9 +13,11 @@ Walk Gerry from the striped start tile (a safe zone where nothing can hurt him) 
 | WASD / Arrow keys | Walk Gerry |
 | Hold mouse button | Walk toward the cursor |
 | Touch and hold | Walk toward your finger (farther means faster) |
-| Space / Shift / Dash button | Dash |
-| Esc / P | Pause |
+| Space / Shift / touch DASH button | Dash |
+| Esc / P / pause button | Pause (in fullscreen, Esc leaves fullscreen first) |
 | M | Sound on or off |
+
+The mode sits at the top-left and the lantern scoreboard at the top-centre; the red button at the top-right is fullscreen (hidden where the browser has no element fullscreen, such as iPhone Safari). There are no site bars around the maze.
 
 ## Run it locally
 

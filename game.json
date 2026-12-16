@@ -1,1 +1,82 @@
-{"$schema":"https://raw.githubusercontent.com/pewplay/pewplay/main/schema/game.schema.json","about":"Gerry is lost, and all he has is a small star lantern. Every maze is freshly generated and stays hidden in darkness: you only ever see the corridor inside his flickering light, plus the pale trail of where he has already walked. Find the checkered door to bring him one step closer to home, and the next maze gets bigger.\n\nThe dark is not empty. Square sentries with a triangle eye telegraph their aim, then fire bursts the moment Gerry is in sight, and spiky mines marked with an X creep after him before blowing up — sometimes taking a sentry with them, if you lure them well. Every hit shrinks his light, so a bad run literally fades to black. A dash helps slip past a volley, and rare pickups help too: a shield ring blocks damage, a map briefly reveals the maze and the dotted way home, lantern oil tops the light back up, and stars are worth points.\n\nThree modes: Gentle gives a bigger light and lets Gerry retry the same maze, Classic sends him back to the first maze when the light goes out, and Swift shrinks the light, speeds the mines up and pays 1.5x points. Your best maze, best score and current run are saved on your device, so you can continue where you left off.","added":"2026-09-28","author":"PewPlay","category":"Arcade","controls":[{"action":"Walk Gerry","input":"WASD / Arrow keys"},{"action":"Walk toward the cursor","input":"Hold mouse button"},{"action":"Walk toward your finger (farther means faster)","input":"Touch and hold"},{"action":"Dash","input":"Space / Shift / Dash button"},{"action":"Pause","input":"Esc / P"},{"action":"Sound on or off","input":"M"}],"cover":"cover.png","description":"Guide Gerry through pitch-dark mazes with a star lantern, dodging sentries and chasing mines to reach the checkered door home, free in your browser.","draft":false,"faq":[{"answer":"Yes, it is completely free and runs in your browser with no download or sign-up.","question":"Is Get Gerry Home free to play?"},{"answer":"Yes. Touch and hold toward where Gerry should walk — the farther from him, the faster he goes — and tap the Dash button to dash. It works in portrait or landscape.","question":"Can I play on a phone or tablet?"},{"answer":"He gets lost. In Gentle mode he retries the same maze with a fresh lantern; in Classic and Swift he starts again from the first maze. Your best maze and score are saved either way.","question":"What happens when Gerry's light goes out?"},{"answer":"Gentle gives a bigger light, gentler hits and a retry of the same maze. Classic is the standard run back to maze 1. Swift shrinks the light, speeds up bullets and mines, and pays 1.5x points.","question":"What is the difference between Gentle, Classic and Swift?"},{"answer":"Yes. Sentries are squares with a triangle eye and a dashed aim line, mines are spiky balls marked with an X and a fuse ring, the shield is a ring, the map is a diamond, oil is a flask with a flame, and the light meter is labelled with a percentage.","question":"I am colorblind. Can I still play?"}],"howToPlay":"Walk Gerry from the striped start tile (a safe zone where nothing can hurt him) to the checkered door of each maze. Sentry bullets and mine explosions shrink his lantern light, and if it reaches 0% he is lost. Reaching the door fully relights the lantern and opens a larger maze. Dash to slip past a burst, and lure chasing mines next to sentries so their explosions scrap them for bonus points.","orientation":"any","playMode":"SinglePlayer","screenshots":["screenshots/1.png","screenshots/2.png","screenshots/3.png"],"tags":["maze","dark","survival","procedural","lantern","colorblind friendly"],"tips":["The striped start tile is a safe zone: sentries will not fire and mines will not wake while Gerry stands on it.","Lure a chasing mine next to a sentry so its explosion scraps the sentry for bonus points.","Sentries telegraph with a dashed aim line and a !, then fire in bursts: dash past right after a volley while they reload.","Visited corridors stay pale, which makes backtracking out of dead ends much easier.","Save the map pickup for big mazes: it reveals the whole maze and the dotted way home for six seconds."],"title":"Get Gerry Home"}
+{
+  "$schema": "https://raw.githubusercontent.com/pewplay/pewplay/main/schema/game.schema.json",
+  "about": "Gerry is lost, and all he has is a small star lantern. Every maze is freshly generated and stays hidden in darkness: you only ever see the corridor inside his flickering light, plus the pale trail of where he has already walked. Find the checkered door to bring him one step closer to home, and the next maze gets bigger.\n\nThe dark is not empty. Square sentries with a triangle eye telegraph their aim, then fire bursts the moment Gerry is in sight, and spiky mines marked with an X creep after him before blowing up — sometimes taking a sentry with them, if you lure them well. Every hit shrinks his light, so a bad run literally fades to black. A dash helps slip past a volley, and rare pickups help too: a shield ring blocks damage, a map briefly reveals the maze and the dotted way home, lantern oil tops the light back up, and stars are worth points.\n\nThree modes: Gentle gives a bigger light and lets Gerry retry the same maze, Classic sends him back to the first maze when the light goes out, and Swift shrinks the light, speeds the mines up and pays 1.5x points. Your best maze, best score and current run are saved on your device, so you can continue where you left off.",
+  "added": "2026-09-28",
+  "author": "PewPlay",
+  "category": "Arcade",
+  "controls": [
+    {
+      "action": "Walk Gerry",
+      "input": "WASD / Arrow keys"
+    },
+    {
+      "action": "Walk toward the cursor",
+      "input": "Hold mouse button"
+    },
+    {
+      "action": "Walk toward your finger (farther means faster)",
+      "input": "Touch and hold"
+    },
+    {
+      "action": "Dash",
+      "input": "Space / Shift / touch DASH button"
+    },
+    {
+      "action": "Pause",
+      "input": "Esc / P / pause button"
+    },
+    {
+      "action": "Sound on or off",
+      "input": "M"
+    }
+  ],
+  "cover": "cover.png",
+  "description": "Guide Gerry through pitch-dark mazes with a star lantern, dodging sentries and chasing mines to reach the checkered door home, free in your browser.",
+  "draft": false,
+  "faq": [
+    {
+      "answer": "Yes, it is completely free and runs in your browser with no download or sign-up.",
+      "question": "Is Get Gerry Home free to play?"
+    },
+    {
+      "answer": "Yes. Touch and hold toward where Gerry should walk — the farther from him, the faster he goes — and tap the DASH button to dash. It works in portrait or landscape, and the red button at the top-right switches to fullscreen where the browser supports it.",
+      "question": "Can I play on a phone or tablet?"
+    },
+    {
+      "answer": "He gets lost. In Gentle mode he retries the same maze with a fresh lantern; in Classic and Swift he starts again from the first maze. Your best maze and score are saved either way.",
+      "question": "What happens when Gerry's light goes out?"
+    },
+    {
+      "answer": "Gentle gives a bigger light, gentler hits and a retry of the same maze. Classic is the standard run back to maze 1. Swift shrinks the light, speeds up bullets and mines, and pays 1.5x points.",
+      "question": "What is the difference between Gentle, Classic and Swift?"
+    },
+    {
+      "answer": "Yes. Sentries are squares with a triangle eye and a dashed aim line, mines are spiky balls marked with an X and a fuse ring, the shield is a ring, the map is a diamond, oil is a flask with a flame, and the light meter is labelled with a percentage.",
+      "question": "I am colorblind. Can I still play?"
+    }
+  ],
+  "howToPlay": "Walk Gerry from the striped start tile (a safe zone where nothing can hurt him) to the checkered door of each maze. Sentry bullets and mine explosions shrink his lantern light, and if it reaches 0% he is lost. Reaching the door fully relights the lantern and opens a larger maze. Dash to slip past a burst, and lure chasing mines next to sentries so their explosions scrap them for bonus points.",
+  "orientation": "any",
+  "playMode": "SinglePlayer",
+  "screenshots": [
+    "screenshots/1.png",
+    "screenshots/2.png",
+    "screenshots/3.png"
+  ],
+  "tags": [
+    "maze",
+    "dark",
+    "survival",
+    "procedural",
+    "lantern",
+    "colorblind friendly"
+  ],
+  "tips": [
+    "The striped start tile is a safe zone: sentries will not fire and mines will not wake while Gerry stands on it.",
+    "Lure a chasing mine next to a sentry so its explosion scraps the sentry for bonus points.",
+    "Sentries telegraph with a dashed aim line and a !, then fire in bursts: dash past right after a volley while they reload.",
+    "Visited corridors stay pale, which makes backtracking out of dead ends much easier.",
+    "Save the map pickup for big mazes: it reveals the whole maze and the dotted way home for six seconds."
+  ],
+  "title": "Get Gerry Home"
+}

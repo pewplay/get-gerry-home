@@ -2,11 +2,15 @@
    Gerry walks pitch-dark generated mazes with a star lantern: square sentries
    shoot on sight, spiky mines creep after him and explode, and every hit
    shrinks his light. Reach the checkered door to relight it and go deeper.
-   Graphics and sounds are generated in code; no external assets or network. */
+   Graphics and sounds are generated in code; no external assets or network.
+   Zero-bar HUD, storybook night: mode top-left, lantern scoreboard
+   top-centre, red fullscreen + pause/sound top-right (fullscreen also in
+   the menu). Panels barely rounded, never pills. The dark maze fills the
+   whole screen at any aspect; hold to walk, touch DASH button to dash. */
 (function () {
   'use strict';
 
-  var W = 960, H = 600, TILE = 48;
+  var W = 960, H = 600, TILE = 48;   // W/H = visible world window, set by resize()
   var MODES = {
     gentle:  { label: 'Gentle',      lightMul: 1.22, hit: 14, sentryCd: 2.0, bullet: 300, mineSpeed: 82,  mult: 1,   retrySame: true },
     classic: { label: 'Classic',     lightMul: 1.0,  hit: 20, sentryCd: 1.6, bullet: 335, mineSpeed: 98,  mult: 1,   retrySame: false },
@@ -15,7 +19,26 @@
 
   var $ = function (id) { return document.getElementById(id); };
   var canvas = $('game'), ctx = canvas.getContext('2d');
-  canvas.width = W; canvas.height = H;
+  var viewK = 1, viewOY = 0, dpr = 1;
+  var showTouch = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+  function resize() {
+    dpr = Math.min(2, window.devicePixelRatio || 1);
+    var w = window.innerWidth, h = window.innerHeight;
+    if (!w || !h) return;
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    /* the maze lives below the HUD signs; darkness fills the rest.
+       Zoom keeps ~9.5 tiles on the short side at any aspect, so portrait
+       and landscape phones both stay readable instead of letterboxed. */
+    var sb = $('scoreboard');
+    var hudTop = (sb && !sb.classList.contains('hidden'))
+      ? sb.getBoundingClientRect().bottom + 10
+      : (w <= 640 ? 140 : h <= 520 ? 84 : 104);
+    var availH = Math.max(180, h - hudTop);
+    viewK = Math.min(1.35, Math.min(w, availH) / (9.5 * TILE));
+    W = w / viewK; H = availH / viewK; viewOY = hudTop;
+  }
+  window.addEventListener('resize', resize);
   var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   function theme() { return document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark'; }
 
@@ -238,26 +261,36 @@
       setupLevel(1);
     }
     $('start').classList.add('hidden');
-    $('play').classList.remove('hidden');
+    showHud(true);
     hidePanel();
     state = 'playing';
     banner('Maze ' + level + ' — find the checkered door!');
     announce('Maze ' + level + '. Find the checkered door before the lantern fades. The striped start tile is safe.');
+    updateCam(1);
     updateHud();
   }
 
   /* ---------- HUD / banner / panel ---------- */
+  function showHud(on) {
+    $('hud-mode').classList.toggle('hidden', !on);
+    $('scoreboard').classList.toggle('hidden', !on);
+    $('btn-pause').classList.toggle('hidden', !on);
+    $('btn-dash').classList.toggle('hidden', !(on && showTouch));
+    if (!on) $('touch-ring').classList.add('hidden');
+    resize();
+  }
   function updateHud() {
+    $('hud-mode-name').textContent = M().label;
+    $('hud-mode-sub').textContent = 'Maze ' + level + ' · ' + fmtTime(runTime);
     $('stat-level').textContent = level;
     $('stat-score').textContent = score;
-    $('stat-time').textContent = fmtTime(runTime);
     var pct = Math.max(0, Math.round(light));
     $('stat-light').textContent = pct + '%';
     var fill = $('light-fill');
     fill.style.width = pct + '%';
     fill.className = pct <= 30 ? 'low' : '';
     fill.id = 'light-fill';
-    $('btn-dash').className = dashCd > 0 ? 'cooling' : '';
+    $('btn-dash').classList.toggle('cooling', dashCd > 0);
   }
   function banner(text) {
     var b = $('banner');
@@ -279,7 +312,7 @@
   function toMenu() {
     state = 'menu';
     hidePanel();
-    $('play').classList.add('hidden');
+    showHud(false);
     $('start').classList.remove('hidden');
     refreshStart();
   }
@@ -558,9 +591,12 @@
     var pal = lightTheme
       ? { bg: '#aebedd', floor: '#d7e0f2', floor2: '#cbd7ee', seen: '#fff0cf', wall: '#7d92bd', wallTop: '#9db1d4', dark: 'rgba(24,32,72,' }
       : { bg: '#0b0f26', floor: '#1a2044', floor2: '#171d3d', seen: '#2c3468', wall: '#39406e', wallTop: '#4a5390', dark: 'rgba(3,5,18,' };
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = pal.bg;
-    ctx.fillRect(0, 0, W, H);
+    ctx.fillRect(0, 0, window.innerWidth, window.innerHeight);
     if (!cols) return;
+    ctx.translate(0, viewOY);
+    ctx.scale(viewK, viewK);
     var shx = shake ? (Math.random() - 0.5) * shake : 0;
     var shy = shake ? (Math.random() - 0.5) * shake : 0;
     ctx.save();
@@ -570,7 +606,8 @@
     var x, y;
     for (y = y0; y <= y1; y++) for (x = x0; x <= x1; x++) {
       var px = x * TILE, py = y * TILE;
-      if (grid[y][x] === 1) {
+      var outside = x < 0 || y < 0 || x >= cols || y >= rows;
+      if (outside || grid[y][x] === 1) {
         ctx.fillStyle = pal.wall;
         ctx.fillRect(px, py, TILE, TILE);
         ctx.fillStyle = pal.wallTop;
@@ -742,13 +779,19 @@
     var glow = ctx.createRadialGradient(sx, sy, 0, sx, sy, radius);
     glow.addColorStop(0, 'rgba(255,209,102,.20)');
     glow.addColorStop(1, 'rgba(255,209,102,0)');
-    ctx.fillStyle = glow; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = glow; ctx.fillRect(0, -viewOY / viewK, W, H + viewOY / viewK);
     var alpha = mapTime > 0 ? 0.52 : (lightTheme ? 0.9 : 0.965);
     var dark = ctx.createRadialGradient(sx, sy, radius * 0.34, sx, sy, radius);
     dark.addColorStop(0, pal.dark + '0)');
     dark.addColorStop(0.72, pal.dark + (alpha * 0.55) + ')');
     dark.addColorStop(1, pal.dark + alpha + ')');
-    ctx.fillStyle = dark; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = dark; ctx.fillRect(0, -viewOY / viewK, W, H + viewOY / viewK);
+    /* faint stars in the dark beyond the lantern */
+    ctx.fillStyle = 'rgba(255,240,207,.5)';
+    for (var st = 0; st < 46; st++) {
+      var stx = hash(st * 7, 3) * W, sty = hash(5, st * 11) * H;
+      if (dist(stx, sty, sx, sy) > radius * 1.15) { ctx.beginPath(); ctx.arc(stx, sty, 1.6, 0, 6.283); ctx.fill(); }
+    }
 
     /* map reveal: dotted way home + exit beacon, drawn through the dark */
     if (mapTime > 0 && state !== 'menu') {
@@ -772,9 +815,16 @@
     }
     /* shield / map timers, labelled */
     ctx.font = '800 15px system-ui, sans-serif'; ctx.textAlign = 'left';
-    var ty = 26;
-    if (shield > 0) { ctx.fillStyle = '#39c2d7'; ctx.fillText('◯ Shield ' + shield.toFixed(0) + 's', 16, ty); ty += 22; }
-    if (mapTime > 0) { ctx.fillStyle = '#ffd166'; ctx.fillText('◆ Map ' + mapTime.toFixed(0) + 's', 16, ty); }
+    var timers = [];
+    if (shield > 0) timers.push(['#39c2d7', '◯ Shield ' + shield.toFixed(0) + 's']);
+    if (mapTime > 0) timers.push(['#ffd166', '◆ Map ' + mapTime.toFixed(0) + 's']);
+    timers.forEach(function (t, i) {
+      var ty = H - 18 - (timers.length - 1 - i) * 34;
+      ctx.fillStyle = 'rgba(10,14,40,.62)';
+      if (ctx.roundRect) { ctx.beginPath(); ctx.roundRect(14, ty - 20, 132, 28, 5); ctx.fill(); }
+      else ctx.fillRect(14, ty - 20, 132, 28);
+      ctx.fillStyle = t[0]; ctx.fillText(t[1], 24, ty);
+    });
     /* floaters above darkness so feedback is readable */
     ctx.font = '900 19px system-ui, sans-serif'; ctx.textAlign = 'center';
     floaters.forEach(function (f) {
@@ -821,6 +871,7 @@
     else if (e.code === 'Space' || e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
       if (state === 'playing') { tryDash(); e.preventDefault(); }
     } else if (e.code === 'Escape' || e.code === 'KeyP') {
+      if (e.code === 'Escape' && fsElement()) return; // Esc leaves fullscreen, no pause
       if (state === 'playing') pauseGame();
       else if (state === 'paused') { hidePanel(); state = 'playing'; }
     } else if (e.code === 'KeyM') toggleMute();
@@ -830,24 +881,46 @@
     if (KEYMAP[e.code]) keys[KEYMAP[e.code]] = false;
   });
   function pointerWorld(e) {
-    var rect = canvas.getBoundingClientRect();
     return {
-      x: (e.clientX - rect.left) / rect.width * W + cam.x,
-      y: (e.clientY - rect.top) / rect.height * H + cam.y
+      x: e.clientX / viewK + cam.x,
+      y: (e.clientY - viewOY) / viewK + cam.y
     };
   }
-  var stage = $('stage');
-  stage.addEventListener('pointerdown', function (e) {
-    if (e.target === $('btn-dash')) return;
+  var walkId = null;
+  function moveRing(e) {
+    var ring = $('touch-ring');
+    ring.style.left = e.clientX + 'px';
+    ring.style.top = e.clientY + 'px';
+  }
+  canvas.addEventListener('pointerdown', function (e) {
+    if (state !== 'playing') return;
+    if (e.pointerType === 'touch' && !showTouch) { showTouch = true; $('btn-dash').classList.remove('hidden'); }
+    walkId = e.pointerId;
     pointer = pointerWorld(e);
-    stage.setPointerCapture && e.pointerId !== undefined && stage.setPointerCapture(e.pointerId);
+    if (e.pointerType === 'touch') { moveRing(e); $('touch-ring').classList.remove('hidden'); }
+    canvas.setPointerCapture && e.pointerId !== undefined && canvas.setPointerCapture(e.pointerId);
     e.preventDefault();
   });
-  stage.addEventListener('pointermove', function (e) { if (pointer) pointer = pointerWorld(e); });
-  ['pointerup', 'pointercancel'].forEach(function (ev) {
-    stage.addEventListener(ev, function () { pointer = null; });
+  canvas.addEventListener('pointermove', function (e) {
+    if (pointer && e.pointerId === walkId) {
+      pointer = pointerWorld(e);
+      if (e.pointerType === 'touch') moveRing(e);
+    }
   });
-  $('btn-dash').addEventListener('pointerdown', function (e) { e.preventDefault(); e.stopPropagation(); tryDash(); });
+  ['pointerup', 'pointercancel'].forEach(function (ev) {
+    canvas.addEventListener(ev, function (e) {
+      if (e.pointerId === walkId) { pointer = null; walkId = null; $('touch-ring').classList.add('hidden'); }
+    });
+  });
+  canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  var dashBtn = $('btn-dash');
+  dashBtn.addEventListener('pointerdown', function (e) {
+    e.preventDefault(); e.stopPropagation();
+    dashBtn.classList.add('on'); tryDash();
+  });
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach(function (ev) {
+    dashBtn.addEventListener(ev, function () { dashBtn.classList.remove('on'); });
+  });
   document.addEventListener('visibilitychange', function () { if (document.hidden) pauseGame(); });
 
   function toggleMute() {
@@ -858,10 +931,39 @@
     b.setAttribute('aria-label', muted ? 'Sound off' : 'Sound on');
     if (!muted) sfx('click');
   }
-  $('btn-sound').addEventListener('click', toggleMute);
-  $('btn-pause').addEventListener('click', function () {
+  $('btn-sound').addEventListener('click', function (e) { toggleMute(); e.currentTarget.blur(); });
+  $('btn-pause').addEventListener('click', function (e) {
     if (state === 'playing') pauseGame();
     else if (state === 'paused') { hidePanel(); state = 'playing'; }
+    e.currentTarget.blur();
+  });
+  /* fullscreen: red button in-game, also in the menu. iPhone Safari has no
+     element fullscreen: button hidden. A refused request hides it too. */
+  var btnFs = $('btn-fullscreen');
+  function fsElement() { return document.fullscreenElement || document.webkitFullscreenElement || null; }
+  function fsSupported() {
+    var el = document.documentElement;
+    return !!((document.fullscreenEnabled || document.webkitFullscreenEnabled) &&
+              (el.requestFullscreen || el.webkitRequestFullscreen));
+  }
+  function syncFs() { btnFs.setAttribute('aria-label', fsElement() ? 'Exit fullscreen' : 'Enter fullscreen'); resize(); }
+  if (!fsSupported()) btnFs.classList.add('hidden');
+  document.addEventListener('fullscreenchange', syncFs);
+  document.addEventListener('webkitfullscreenchange', syncFs);
+  btnFs.addEventListener('click', function () {
+    try {
+      var pr;
+      if (fsElement()) pr = document.exitFullscreen ? document.exitFullscreen() : document.webkitExitFullscreen();
+      else {
+        var el = document.documentElement;
+        pr = el.requestFullscreen ? el.requestFullscreen() : el.webkitRequestFullscreen();
+      }
+      if (pr && pr.catch) pr.catch(function () { btnFs.classList.add('hidden'); });
+    } catch (err) { btnFs.classList.add('hidden'); }
+    btnFs.blur();
+  });
+  [btnFs, $('btn-pause'), $('btn-sound')].forEach(function (b) {
+    b.addEventListener('pointerdown', function (e) { e.stopPropagation(); });
   });
   document.querySelectorAll('[data-mode]').forEach(function (btn) {
     btn.addEventListener('click', function () {
@@ -889,7 +991,7 @@
   function arrange(kind) {
     runSeed = 424242; score = kind === 'lost' ? 1230 : 640; runTime = 95;
     $('start').classList.add('hidden');
-    $('play').classList.remove('hidden');
+    showHud(true);
     hidePanel();
     setupLevel(kind === 'lost' ? 4 : 3);
     state = 'playing';
@@ -983,5 +1085,7 @@
   if (muted) { $('btn-sound').setAttribute('aria-pressed', 'false'); $('btn-sound').setAttribute('aria-label', 'Sound off'); }
   refreshStart();
   updateHud();
+  resize();
+  updateCam(1);
   requestAnimationFrame(frame);
 })();
