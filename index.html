@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#0a0a0f">
+  <meta name="theme-color" content="#141a38">
   <title>Get Gerry Home</title>
   <script src="ui/pewplay-theme.js"></script>
   <link rel="stylesheet" href="ui/pewplay-ui.css">
@@ -11,34 +11,35 @@
 </head>
 <body>
   <main id="app">
-    <section id="play" class="hidden" aria-label="Get Gerry Home play area">
-      <header id="head">
-        <div class="stat"><span class="stat-label">Maze</span><span id="stat-level" class="stat-value">1</span></div>
-        <div class="stat light-stat">
-          <span class="stat-label">Lantern light</span>
-          <span class="light-row"><span id="light-bar" aria-hidden="true"><span id="light-fill"></span></span><span id="stat-light" class="stat-value">100%</span></span>
-        </div>
-        <div class="stat"><span class="stat-label">Score</span><span id="stat-score" class="stat-value">0</span></div>
-        <div class="stat time-stat"><span class="stat-label">Time</span><span id="stat-time" class="stat-value">0:00</span></div>
-        <div class="topbar">
-          <button id="btn-pause" class="pp-iconbtn" type="button" aria-label="Pause">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1.5"/><rect x="14" y="5" width="4" height="14" rx="1.5"/></svg>
-          </button>
-          <button id="btn-sound" class="pp-iconbtn" type="button" aria-label="Sound on" aria-pressed="true">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path class="wave" d="M16 8.5a5 5 0 0 1 0 7" fill="none" stroke-width="2" stroke-linecap="round"/></svg>
-          </button>
-        </div>
-      </header>
+    <canvas id="game" role="img" aria-label="Gerry, a small round explorer with a coral scarf and a star lantern, walks a pitch-dark maze. Only the corridor inside his flickering light is visible. Square sentries with a triangle eye shoot when they see him, spiky mines marked with an X creep after him and explode, and the checkered doorway is the way home."></canvas>
+    <div id="banner" aria-hidden="true"></div>
+    <div id="touch-ring" class="hidden" aria-hidden="true"></div>
 
-      <div id="stage">
-        <canvas id="game" role="img" aria-label="Gerry, a small round explorer with a coral scarf and a star lantern, walks a pitch-dark maze. Only the corridor inside his flickering light is visible. Square sentries with a triangle eye shoot when they see him, spiky mines marked with an X creep after him and explode, and the checkered doorway is the way home."></canvas>
-        <div id="banner" aria-hidden="true"></div>
-        <button id="btn-dash" type="button" aria-label="Dash">Dash</button>
-      </div>
+    <div id="hud-mode" class="hidden">
+      <div class="mode-name" id="hud-mode-name">Classic</div>
+      <div class="mode-sub" id="hud-mode-sub">Find the checkered door</div>
+    </div>
 
-      <p id="hint">Walk with <strong>WASD / arrows</strong>, or <strong>hold</strong> where Gerry should go. <strong>Space / Shift</strong> dashes. Square <strong>sentries</strong> shoot on sight, spiky <strong>mines ✕</strong> chase and explode — lure one next to a sentry! Every hit dims the lantern; reach the <strong>checkered door</strong> to relight it. <strong>Esc</strong> pause, <strong>M</strong> sound.</p>
-      <p id="live" class="sr-only" aria-live="polite"></p>
-    </section>
+    <div id="scoreboard" class="hidden">
+      <div class="sb-cell"><span class="sb-label">Maze</span><span class="sb-big" id="stat-level">1</span></div>
+      <div class="sb-cell sb-main"><span class="sb-label">Lantern light</span><span class="sb-big"><span id="stat-light">100%</span></span><span id="light-bar" aria-hidden="true"><span id="light-fill"></span></span></div>
+      <div class="sb-cell"><span class="sb-label">Score</span><span class="sb-big" id="stat-score">0</span></div>
+    </div>
+
+    <div class="topbar">
+      <button id="btn-fullscreen" class="pp-iconbtn" type="button" aria-label="Enter fullscreen">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <button id="btn-pause" class="pp-iconbtn hidden" type="button" aria-label="Pause">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1.5"/><rect x="14" y="5" width="4" height="14" rx="1.5"/></svg>
+      </button>
+      <button id="btn-sound" class="pp-iconbtn" type="button" aria-label="Sound on" aria-pressed="true">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path class="wave" d="M16 8.5a5 5 0 0 1 0 7" fill="none" stroke-width="2" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+
+    <button id="btn-dash" class="hidden" type="button" aria-label="Dash">DASH</button>
+    <p id="live" class="sr-only" aria-live="polite"></p>
 
     <section id="start" class="pp-start" aria-labelledby="start-title">
       <div class="pp-start-inner">
@@ -46,12 +47,12 @@
           <svg class="pp-icon" viewBox="0 0 52 52" aria-hidden="true"><rect width="52" height="52" rx="14" fill="#10142e"/><circle cx="26" cy="27" r="17" fill="#ffd166" opacity=".28"/><circle cx="26" cy="27" r="11" fill="#ffd166" opacity=".35"/><g><circle cx="24" cy="28" r="8" fill="#2e9f8a"/><circle cx="24" cy="28" r="8" fill="none" stroke="#fff" stroke-width="2"/><circle cx="27" cy="25.5" r="2.6" fill="#fff"/><circle cx="28" cy="25.5" r="1.2" fill="#10142e"/><path d="M17 34l-7 4 8 1z" fill="#ff7a66"/></g><path d="M34 20l1.6 3.4 3.7.4-2.8 2.5.8 3.6-3.3-1.9-3.2 1.9.8-3.6-2.8-2.5 3.7-.4z" fill="#ffd166" stroke="#fff" stroke-width="1"/><g fill="#f4f0e6"><rect x="40" y="36" width="4" height="4"/><rect x="48" y="36" width="4" height="4"/><rect x="44" y="40" width="4" height="4"/></g><rect x="40" y="40" width="4" height="4" fill="#10142e"/><rect x="48" y="40" width="4" height="4" fill="#10142e"/><rect x="44" y="36" width="4" height="4" fill="#10142e"/></svg>
           <div>
             <h1 id="start-title" class="pp-start-title">Get Gerry Home</h1>
-            <p class="pp-start-lead">Gerry is lost in pitch-dark mazes with only a star lantern. Dodge sentries and chasing mines, and find the checkered door home before his light fades out.</p>
+            <p class="pp-start-lead">Gerry is lost in pitch-dark mazes with only a star lantern. Walk with WASD or arrows, or hold where he should go; Space, Shift or the touch DASH button dashes. Dodge sentries and chasing mines, and find the checkered door before his light fades. The red button, top-right, is fullscreen.</p>
           </div>
         </header>
         <div class="pp-modes">
           <article class="pp-mode">
-            <svg class="pp-mode-art" preserveAspectRatio="xMidYMid meet" viewBox="0 0 480 150" aria-hidden="true"><rect width="480" height="150" fill="#10142e"/><g fill="#232a52"><rect x="0" y="0" width="480" height="26"/><rect x="0" y="124" width="480" height="26"/><rect x="0" y="0" width="26" height="150"/><rect x="454" y="0" width="26" height="150"/><rect x="120" y="26" width="26" height="72"/><rect x="120" y="72" width="150" height="26"/><rect x="330" y="52" width="26" height="72"/><rect x="244" y="26" width="112" height="26"/></g><circle cx="205" cy="82" r="62" fill="#ffd166" opacity=".20"/><circle cx="205" cy="82" r="42" fill="#ffd166" opacity=".22"/><g><circle cx="196" cy="86" r="17" fill="#2e9f8a"/><circle cx="196" cy="86" r="17" fill="none" stroke="#fff" stroke-width="3"/><circle cx="202" cy="80" r="5" fill="#fff"/><circle cx="204" cy="80" r="2.4" fill="#10142e"/><path d="M181 98l-20 9 22 3z" fill="#ff7a66"/><circle cx="188" cy="94" r="2.6" fill="#ffd166"/></g><path d="M228 62l3.4 7 7.6.9-5.6 5.1 1.5 7.5-6.9-3.8-6.7 3.8 1.5-7.5-5.6-5.1 7.6-.9z" fill="#ffd166" stroke="#fff" stroke-width="1.6"/><g><rect x="392" y="76" width="34" height="34" rx="6" fill="#e5484d"/><rect x="392" y="76" width="34" height="34" rx="6" fill="none" stroke="#fff" stroke-width="3"/><path d="M409 84l9 14h-18z" fill="#fff"/><circle cx="409" cy="93" r="3.4" fill="#10142e"/></g><g stroke="#fff" stroke-width="2.4" stroke-dasharray="5 5"><path d="M392 88L252 74"/></g><g><path d="M70 96l5-12 5 9 11-6-4 11 12 3-11 6 7 10-13-3-2 12-7-10-11 5 4-12-12-2 11-6-7-10 12 4z" fill="#3a6fd8" stroke="#fff" stroke-width="2.4"/><path d="M63 89l14 14M77 89L63 103" stroke="#fff" stroke-width="3.4" stroke-linecap="round"/></g><g><rect x="404" y="30" width="12" height="12" fill="#f4f0e6"/><rect x="428" y="30" width="12" height="12" fill="#f4f0e6"/><rect x="416" y="42" width="12" height="12" fill="#f4f0e6"/><rect x="416" y="30" width="12" height="12" fill="#10142e"/><rect x="404" y="42" width="12" height="12" fill="#10142e"/><rect x="428" y="42" width="12" height="12" fill="#10142e"/></g><circle cx="300" cy="112" r="9" fill="none" stroke="#39c2d7" stroke-width="3.4"/><path d="M300 100v-6M300 130v-6M288 112h-6M318 112h-6" stroke="#39c2d7" stroke-width="3" stroke-linecap="round"/></svg>
+            <svg class="pp-mode-art" preserveAspectRatio="xMidYMid slice" viewBox="0 0 480 150" aria-hidden="true"><rect width="480" height="150" fill="#10142e"/><g fill="#232a52"><rect x="0" y="0" width="480" height="26"/><rect x="0" y="124" width="480" height="26"/><rect x="0" y="0" width="26" height="150"/><rect x="454" y="0" width="26" height="150"/><rect x="120" y="26" width="26" height="72"/><rect x="120" y="72" width="150" height="26"/><rect x="330" y="52" width="26" height="72"/><rect x="244" y="26" width="112" height="26"/></g><circle cx="205" cy="82" r="62" fill="#ffd166" opacity=".20"/><circle cx="205" cy="82" r="42" fill="#ffd166" opacity=".22"/><g><circle cx="196" cy="86" r="17" fill="#2e9f8a"/><circle cx="196" cy="86" r="17" fill="none" stroke="#fff" stroke-width="3"/><circle cx="202" cy="80" r="5" fill="#fff"/><circle cx="204" cy="80" r="2.4" fill="#10142e"/><path d="M181 98l-20 9 22 3z" fill="#ff7a66"/><circle cx="188" cy="94" r="2.6" fill="#ffd166"/></g><path d="M228 62l3.4 7 7.6.9-5.6 5.1 1.5 7.5-6.9-3.8-6.7 3.8 1.5-7.5-5.6-5.1 7.6-.9z" fill="#ffd166" stroke="#fff" stroke-width="1.6"/><g><rect x="392" y="76" width="34" height="34" rx="6" fill="#e5484d"/><rect x="392" y="76" width="34" height="34" rx="6" fill="none" stroke="#fff" stroke-width="3"/><path d="M409 84l9 14h-18z" fill="#fff"/><circle cx="409" cy="93" r="3.4" fill="#10142e"/></g><g stroke="#fff" stroke-width="2.4" stroke-dasharray="5 5"><path d="M392 88L252 74"/></g><g><path d="M70 96l5-12 5 9 11-6-4 11 12 3-11 6 7 10-13-3-2 12-7-10-11 5 4-12-12-2 11-6-7-10 12 4z" fill="#3a6fd8" stroke="#fff" stroke-width="2.4"/><path d="M63 89l14 14M77 89L63 103" stroke="#fff" stroke-width="3.4" stroke-linecap="round"/></g><g><rect x="404" y="30" width="12" height="12" fill="#f4f0e6"/><rect x="428" y="30" width="12" height="12" fill="#f4f0e6"/><rect x="416" y="42" width="12" height="12" fill="#f4f0e6"/><rect x="416" y="30" width="12" height="12" fill="#10142e"/><rect x="404" y="42" width="12" height="12" fill="#10142e"/><rect x="428" y="42" width="12" height="12" fill="#10142e"/></g><circle cx="300" cy="112" r="9" fill="none" stroke="#39c2d7" stroke-width="3.4"/><path d="M300 100v-6M300 130v-6M288 112h-6M318 112h-6" stroke="#39c2d7" stroke-width="3" stroke-linecap="round"/></svg>
             <h2 class="pp-mode-title">One lantern, growing mazes</h2>
             <p class="pp-mode-text">Every hit shrinks the light. <strong>Gentle</strong>: bigger light, retry the same maze. <strong>Classic</strong>: light out, back to maze 1. <strong>Swift ×1.5</strong>: small light, fast mines, 1.5× points.</p>
             <div class="pp-seg" role="group" aria-label="Mode">
