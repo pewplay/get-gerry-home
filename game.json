@@ -31,9 +31,14 @@
     }
   ],
   "cover": "cover.png",
-  "description": "Guide Gerry through pitch-dark mazes with a star lantern, dodging sentries and chasing mines to reach the checkered door home, free in your browser.",
+  "seoTitle": "Get Gerry Home: Free Dark Maze Game Online",
+  "description": "Get Gerry Home is a free browser maze game: guide Gerry through the dark by lantern light, dodge sentries and mines, and find the door home.",
   "draft": false,
   "faq": [
+    {
+      "question": "How do you play Get Gerry Home?",
+      "answer": "Explore each dark maze by the light of Gerry's lantern, avoid sentry bullets and mines, and find the checkered door. Pale trails show where you have walked, so dead ends are easier to leave."
+    },
     {
       "answer": "Yes, it is completely free and runs in your browser with no download or sign-up.",
       "question": "Is Get Gerry Home free to play?"
@@ -55,7 +60,7 @@
       "question": "I am colorblind. Can I still play?"
     }
   ],
-  "howToPlay": "Walk Gerry from the striped start tile (a safe zone where nothing can hurt him) to the checkered door of each maze. Sentry bullets and mine explosions shrink his lantern light, and if it reaches 0% he is lost. Reaching the door fully relights the lantern and opens a larger maze. Dash to slip past a burst, and lure chasing mines next to sentries so their explosions scrap them for bonus points.",
+  "howToPlay": "In Get Gerry Home your goal is to lead Gerry through dark mazes to the checkered door. Move with WASD or the arrows, hold the mouse button toward a spot, or touch and hold where he should go. Press Space, Shift or DASH to slip past attacks. You begin on a striped safe tile. Sentries fire bursts when they see Gerry, and mines creep after him and explode.\n\nEvery hit shrinks his lantern light, and at 0% he is lost. The door relights the lantern and opens a bigger maze. Lure mines beside sentries for bonus points. Collect shields, maps, lantern oil and stars. Gentle retries the same maze, Classic returns you to maze 1, and Swift has less light, faster bullets and mines and 1.5x points.",
   "orientation": "any",
   "playMode": "SinglePlayer",
   "screenshots": [
